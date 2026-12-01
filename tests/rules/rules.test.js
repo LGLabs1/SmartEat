@@ -342,6 +342,7 @@ test('eateries: join lookup works while non-metadata docs stay private', async (
 
   const joiner = env.authenticatedContext('new-user').firestore();
   await assertSucceeds(joiner.doc('eateries/E1').get());
+  await assertSucceeds(joiner.doc('eateries/NEW_ID').get());
   await assertFails(joiner.doc('eateries/E2').get());
   await assertFails(env.unauthenticatedContext().firestore().doc('eateries/E1').get());
   await assertSucceeds(db('other').doc('eateries/E2').get());
@@ -362,5 +363,69 @@ test('users: legitimate approval works and stays eatery-scoped', async () => {
   );
   await assertFails(
     admin.doc('users/pending').update({ approved: false }),
+  );
+});
+
+test('users: admin can remove and restore same-eatery staff', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+
+  await assertFails(
+    db('other').doc('users/staff').update({
+      approved: false,
+      removalMessage: 'Removed',
+    }),
+  );
+  await assertSucceeds(
+    admin.doc('users/staff').update({
+      approved: false,
+      removalMessage: 'Removed',
+      removedAt: new Date(),
+      removedByUid: 'admin',
+      removedByName: 'Admin',
+      removedFromEateryId: 'E1',
+      removedFromEateryName: 'Main',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertSucceeds(
+    staff.doc('users/staff').update({
+      removalMessage: '',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertSucceeds(
+    admin.doc('users/staff').update({
+      approved: true,
+      removalMessage: '',
+      removedAt: null,
+      removedByUid: null,
+      removedByName: null,
+      removedFromEateryId: null,
+      removedFromEateryName: null,
+      updatedAt: new Date(),
+    }),
+  );
+  await assertSucceeds(
+    admin.doc('users/staff').update({
+      eateryId: '',
+      eateryName: '',
+      approved: false,
+      removalMessage: 'Legacy removal',
+      removedAt: new Date(),
+      removedByUid: 'admin',
+      removedByName: 'Admin',
+      removedFromEateryId: 'E1',
+      removedFromEateryName: 'Main',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    db('other').doc('users/other_staff').update({
+      eateryId: 'E1',
+      approved: false,
+      removalMessage: 'Stolen',
+    }),
   );
 });

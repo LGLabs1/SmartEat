@@ -38,6 +38,16 @@ void main() {
     expect(isPendingStaff({'approved': true}), isFalse);
     expect(isPendingStaff({}), isFalse);
     expect(isPendingStaff({'approved': false, 'isAdmin': true}), isFalse);
+    expect(
+      isPendingStaff({'approved': false, 'removalMessage': 'Removed by admin'}),
+      isFalse,
+    );
+  });
+
+  test('isRemovedStaff detects leftover removal metadata', () {
+    expect(isRemovedStaff({'removalMessage': 'Removed by admin'}), isTrue);
+    expect(isRemovedStaff({'removalMessage': '   '}), isFalse);
+    expect(isRemovedStaff({}), isFalse);
   });
 
   group('staffDisplayName', () {

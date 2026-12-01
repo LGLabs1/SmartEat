@@ -69,7 +69,11 @@ class _RegisterScreenState extends State<RegisterScreen>
         case 'weak-password':
           return 'Please choose a password with at least 6 characters.';
         case 'email-already-in-use':
-          return 'An account with this email already exists. Try signing in instead.';
+          return 'This email already has an account. Sign in with its password or reset it, then try again.';
+        case 'wrong-password':
+        case 'invalid-credential':
+        case 'user-not-found':
+          return 'This email already has an account. Sign in with its password or reset it, then try again.';
         case 'invalid-email':
           return "That email address doesn't look right. Please check it and try again.";
         case 'network-request-failed':
@@ -450,7 +454,7 @@ class _RegisterScreenState extends State<RegisterScreen>
           alignment: Alignment.centerLeft,
           child: Text(
             _isEmailVerified
-                ? 'Email verified'
+                ? 'Email code verified'
                 : 'Verify your email to enable Sign Up',
             style: TextStyle(
               fontSize: 12,
@@ -600,11 +604,6 @@ class _RegisterScreenState extends State<RegisterScreen>
 
       if (!mounted) return;
       setState(() => _isEmailVerified = true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Email verified successfully.'),
-        ),
-      );
     } catch (e) {
       if (!mounted) return;
       setState(() => _isEmailVerified = false);
@@ -628,6 +627,7 @@ class _RegisterScreenState extends State<RegisterScreen>
     FocusNode? focusNode,
     FocusNode? nextFocus,
     bool isLastField = false,
+    Iterable<String>? autofillHints,
   }) {
     return Container(
       margin: const EdgeInsets.only(bottom: 16),
@@ -635,6 +635,9 @@ class _RegisterScreenState extends State<RegisterScreen>
         controller: controller,
         focusNode: focusNode,
         obscureText: obscureText,
+        autofillHints: obscureText ? const <String>[] : autofillHints,
+        autocorrect: !obscureText,
+        enableSuggestions: !obscureText,
         validator: validator,
         keyboardType: keyboardType,
         maxLines: maxLines,
@@ -699,6 +702,113 @@ class _RegisterScreenState extends State<RegisterScreen>
     );
   }
 
+  Future<UserCredential> _signInExistingAccount(
+    String email,
+    String password,
+  ) async {
+    try {
+      return await FirebaseService.signInWithEmailAndPassword(email, password);
+    } on FirebaseAuthException catch (e) {
+      if (e.code == 'wrong-password' ||
+          e.code == 'invalid-credential' ||
+          e.code == 'user-not-found') {
+        throw Exception(
+          'This email already has an account. Sign in with its password or reset it, then try again.',
+        );
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _completeRegistrationProfile({
+    required User user,
+    required String email,
+    required String registeredName,
+    required String normalizedPhone,
+  }) async {
+    final uid = user.uid;
+
+    if (registeredName.isNotEmpty) {
+      await user.updateDisplayName(registeredName);
+    }
+
+    final existingProfile = await FirebaseService.getUserProfile(uid);
+    if (existingProfile != null) {
+      final eateryId = (existingProfile['eateryId'] ?? '').toString();
+      final isAdminProfile = existingProfile['isAdmin'] == true ||
+          existingProfile['role'] == 'admin';
+      if (eateryId.isEmpty) {
+        throw Exception(
+          'This account is not linked to an eatery. Ask an admin for help.',
+        );
+      }
+      if (isAdminProfile) {
+        final eatery = await FirebaseService.getEatery(eateryId);
+        if (eatery == null) {
+          final existingEateryName =
+              (existingProfile['eateryName'] ?? '').toString();
+          await FirebaseService.createEatery(
+            eateryId: eateryId,
+            name: existingEateryName.isNotEmpty
+                ? existingEateryName
+                : _eateryNameController.text.trim(),
+            ownerUid: uid,
+          );
+        }
+      }
+      return;
+    }
+
+    if (_signupMode == _SignupMode.createEatery) {
+      final eateryName = _eateryNameController.text.trim();
+      if (eateryName.isEmpty) {
+        throw Exception('Please enter eatery name');
+      }
+
+      final eateryId = await FirebaseService.generateUniqueEateryId();
+      await FirebaseService.createEatery(
+        eateryId: eateryId,
+        name: eateryName,
+        ownerUid: uid,
+      );
+
+      await FirebaseService.createUserProfile(uid, {
+        'email': email,
+        'firstName': _firstNameController.text.trim(),
+        'lastName': _lastNameController.text.trim(),
+        'eateryName': eateryName,
+        'eateryId': eateryId,
+        'phone': normalizedPhone,
+        'phoneNumber': normalizedPhone,
+        'role': 'admin',
+        'isAdmin': true,
+      });
+      return;
+    }
+
+    final joinId = _joinEateryIdController.text.trim().toUpperCase();
+    if (joinId.isEmpty) {
+      throw Exception('Please enter an eatery ID');
+    }
+    final eatery = await FirebaseService.getEatery(joinId);
+    if (eatery == null) {
+      throw Exception('Invalid eatery ID');
+    }
+
+    await FirebaseService.createUserProfile(uid, {
+      'email': email,
+      'firstName': _firstNameController.text.trim(),
+      'lastName': _lastNameController.text.trim(),
+      'eateryName': (eatery['name'] ?? '').toString(),
+      'eateryId': joinId,
+      'phone': normalizedPhone,
+      'phoneNumber': normalizedPhone,
+      'role': 'staff',
+      'isAdmin': false,
+      'approved': false,
+    });
+  }
+
   Future<void> _register() async {
     if (_passwordController.text != _confirmPasswordController.text) {
       _showRegistrationError('Passwords do not match.');
@@ -723,74 +833,41 @@ class _RegisterScreenState extends State<RegisterScreen>
     try {
       final email = _emailController.text.trim();
       final password = _passwordController.text;
-
-      final userCredential =
-          await FirebaseService.createUserWithEmailAndPassword(email, password);
-
-      final uid = userCredential.user?.uid;
-      if (uid == null || uid.isEmpty) {
-        throw Exception('Failed to create user');
-      }
-
       final registeredName =
           '${_firstNameController.text.trim()} ${_lastNameController.text.trim()}'
               .trim();
-      if (registeredName.isNotEmpty) {
-        await userCredential.user?.updateDisplayName(registeredName);
-      }
 
-      if (_signupMode == _SignupMode.createEatery) {
-        final eateryName = _eateryNameController.text.trim();
-        if (eateryName.isEmpty) {
-          throw Exception('Please enter eatery name');
-        }
-
-        final eateryId = await FirebaseService.generateUniqueEateryId();
-        await FirebaseService.createEatery(
-          eateryId: eateryId,
-          name: eateryName,
-          ownerUid: uid,
+      UserCredential userCredential;
+      try {
+        userCredential = await FirebaseService.createUserWithEmailAndPassword(
+          email,
+          password,
         );
-
-        await FirebaseService.createUserProfile(uid, {
-          'email': email,
-          'firstName': _firstNameController.text.trim(),
-          'lastName': _lastNameController.text.trim(),
-          'eateryName': eateryName,
-          'eateryId': eateryId,
-          'phone': normalizedPhone,
-          'phoneNumber': normalizedPhone,
-          'role': 'admin',
-          'isAdmin': true,
-        });
-      } else {
-        final joinId = _joinEateryIdController.text.trim().toUpperCase();
-        if (joinId.isEmpty) {
-          throw Exception('Please enter an eatery ID');
-        }
-        final eatery = await FirebaseService.getEatery(joinId);
-        if (eatery == null) {
-          throw Exception('Invalid eatery ID');
-        }
-
-        await FirebaseService.createUserProfile(uid, {
-          'email': email,
-          'firstName': _firstNameController.text.trim(),
-          'lastName': _lastNameController.text.trim(),
-          'eateryName': (eatery['name'] ?? '').toString(),
-          'eateryId': joinId,
-          'phone': normalizedPhone,
-          'phoneNumber': normalizedPhone,
-          'role': 'staff',
-          'isAdmin': false,
-          'approved': false,
-        });
+      } on FirebaseAuthException catch (e) {
+        if (e.code != 'email-already-in-use') rethrow;
+        userCredential = await _signInExistingAccount(email, password);
       }
+
+      final user = userCredential.user;
+      if (user == null || user.uid.isEmpty) {
+        throw Exception('Failed to create user');
+      }
+
+      await _completeRegistrationProfile(
+        user: user,
+        email: email,
+        registeredName: registeredName,
+        normalizedPhone: normalizedPhone,
+      );
 
       if (!mounted) return;
       Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
     } catch (e) {
-      _showRegistrationError(_friendlyRegistrationError(e));
+      final message = _friendlyRegistrationError(e);
+      _showRegistrationError(message);
+      if (message.contains('already has an account') && mounted) {
+        setState(() => _isEmailVerified = false);
+      }
     } finally {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -1462,6 +1539,7 @@ class _RegisterScreenState extends State<RegisterScreen>
                   focusNode: _emailFocusNode,
                   nextFocus: _passwordFocusNode,
                   keyboardType: TextInputType.emailAddress,
+                  autofillHints: const [AutofillHints.email],
                   isLastField: false,
                   maxLines: 1,
                   validator: (value) {

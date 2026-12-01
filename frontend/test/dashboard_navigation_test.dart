@@ -137,6 +137,34 @@ void main() {
     expect(dashboardSidebarWidth(1440), 260);
   });
 
+  test('dashboard list extraction tolerates failed analytics payloads', () {
+    expect(dashboardNestedMapList({'data': const []}, 'items'), isEmpty);
+    expect(dashboardNestedMapList({'data': 'unavailable'}, 'items'), isEmpty);
+    expect(dashboardNestedMapList(const [], 'items'), isEmpty);
+
+    final nested = dashboardNestedMapList(
+      {
+        'data': {
+          'items': [
+            {'id': 'nested'}
+          ]
+        }
+      },
+      'items',
+    );
+    expect(nested.single['id'], 'nested');
+
+    final direct = dashboardNestedMapList(
+      {
+        'items': [
+          {'id': 'direct'}
+        ]
+      },
+      'items',
+    );
+    expect(direct.single['id'], 'direct');
+  });
+
   testWidgets('AnimatedDashboardStack animates tabs and preserves state',
       (WidgetTester tester) async {
     await tester.pumpWidget(const _StackHost());

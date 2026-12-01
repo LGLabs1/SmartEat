@@ -308,6 +308,12 @@ class StaffService {
   static Future<void> approveStaff(String uid) {
     return _db.collection('users').doc(uid).set({
       'approved': true,
+      'removalMessage': '',
+      'removedAt': null,
+      'removedByUid': null,
+      'removedByName': null,
+      'removedFromEateryId': null,
+      'removedFromEateryName': null,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }

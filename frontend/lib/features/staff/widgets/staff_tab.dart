@@ -108,7 +108,7 @@ class _StaffTabState extends State<_StaffTab> {
             (profileByUid[uid]?['status'] ?? 'active').toString().trim();
 
         final staffEntries = widget.usersByUid.entries
-            .where((e) => !isAdminUser(e.value))
+            .where((e) => !isAdminUser(e.value) && !isRemovedStaff(e.value))
             .toList();
 
         final pending = staffEntries

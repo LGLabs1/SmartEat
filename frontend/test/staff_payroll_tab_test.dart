@@ -57,4 +57,79 @@ void main() {
     expect(source,
         contains("case 'payroll':\n          return _staffPayrollTab;"));
   });
+
+  test('role shell keeps staff destinations and avoids stale tab widgets', () {
+    final source = _readSource('lib/screens/dashboard_screen.dart');
+
+    expect(source, contains("label: 'POS',"));
+    expect(source, contains("label: 'Orders',"));
+    expect(source, contains("label: 'Menu',"));
+    expect(source, contains("label: 'Staff meal',"));
+    expect(source, contains("label: 'My payroll',"));
+    expect(source, isNot(contains('_tabWidgetCache')));
+    expect(source, contains('isAdminUser(profile)'));
+    expect(source, contains('isApprovedUser(profile)'));
+    expect(source, contains("'Switch to Staff View'"));
+  });
+
+  test('missing staff profile can be repaired from the dashboard', () {
+    final source = _readSource('lib/screens/dashboard_screen.dart');
+
+    expect(source, contains('bool _profileSetupRequired'));
+    expect(source, contains('FirebaseService.getUserProfile(uid)'));
+    expect(source, contains('_completeMissingProfile'));
+    expect(source, contains("'role': 'staff'"));
+    expect(source, contains("'isAdmin': false"));
+    expect(source, contains("'approved': false"));
+    expect(source, contains("'eateryId': eateryId"));
+    expect(source, contains('Finish your account setup'));
+    expect(source, contains('Complete setup'));
+  });
+
+  test('staff removal clears membership and approval clears removal metadata',
+      () {
+    final removalSource =
+        _readSource('lib/screens/staff_management_screen.dart');
+    final serviceSource =
+        _readSource('lib/features/staff/data/staff_service.dart');
+    final rules = _readSource('../firestore.rules');
+
+    expect(removalSource, contains("'eateryId': ''"));
+    expect(removalSource, contains("'eateryName': ''"));
+    expect(removalSource, contains("'removalMessage': message"));
+    expect(removalSource, contains('rejoin later with the eatery code'));
+    expect(removalSource, isNot(contains('STAFF_REMOVAL_DEBUG')));
+    expect(removalSource, isNot(contains('Removal diagnostic:')));
+    expect(removalSource, contains('bool suppressErrors'));
+    expect(
+      RegExp(r'_clearInlineError\(\);\s*try \{').hasMatch(removalSource),
+      isTrue,
+    );
+    expect(removalSource, contains('suppressErrors: true'));
+    expect(removalSource, contains('_showInlineError(e)'));
+    expect(removalSource,
+        contains('final authProvider = context.read<AuthProvider>();'));
+    expect(removalSource, contains('authProvider: authProvider'));
+    expect(removalSource, contains('final screenContext = context;'));
+    expect(removalSource, contains('Navigator.of(dialogContext).pop();'));
+    expect(removalSource,
+        contains('await _removeStaff(\n                    screenContext'));
+    expect(serviceSource, contains("'removalMessage': ''"));
+    expect(serviceSource, contains("'removedByUid': null"));
+    expect(rules, contains("'removedFromEateryName'"));
+  });
+
+  test('sidebar never flashes the email while the profile loads', () {
+    final source = _readSource('lib/screens/dashboard_screen.dart');
+
+    expect(source, contains('staffDisplayName(profile, uid)'));
+    expect(source, contains('final authDisplayName'));
+    expect(source, contains('final sidebarName'));
+    expect(source, contains('_displayName.trim().isNotEmpty'));
+    expect(
+      source,
+      contains("authDisplayName.isNotEmpty ? authDisplayName : 'Account'"),
+    );
+    expect(source, isNot(contains("email.isNotEmpty ? email : 'Account'")));
+  });
 }

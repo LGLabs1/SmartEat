@@ -140,11 +140,13 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   }
 
   Future<void> _approveStaff(BuildContext context, String uid) async {
+    _clearInlineError();
     try {
       await StaffService.approveStaff(uid);
       await _clearPendingApprovalNotification(uid);
       FirebaseService.invalidateUserProfileCache(uid);
       if (!context.mounted) return;
+      _clearInlineError();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Staff approved')),
       );
@@ -153,16 +155,24 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     }
   }
 
-  Future<void> _clearPendingApprovalNotification(String uid) async {
+  Future<void> _clearPendingApprovalNotification(
+    String uid, {
+    bool suppressErrors = false,
+    AuthProvider? authProvider,
+  }) async {
+    void reportError(Object error) {
+      if (!suppressErrors) _showInlineError(error);
+    }
+
     final dedupeKey = 'pending_staff_$uid';
     await NotificationService().removePendingByDedupeKey(dedupeKey);
     String? eateryId;
     try {
-      final profile =
-          await context.read<AuthProvider>().getCurrentUserProfile();
+      final profile = await (authProvider ?? context.read<AuthProvider>())
+          .getCurrentUserProfile();
       eateryId = (profile?['eateryId'] ?? '').toString().trim();
     } catch (e) {
-      _showInlineError(e);
+      reportError(e);
       return;
     }
     if (eateryId.isEmpty) return;
@@ -171,9 +181,9 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       await ApiService.deleteNotification(docId);
     } on NotificationApiException catch (e) {
       if (e.statusCode == 404) return;
-      _showInlineError(e);
+      reportError(e);
     } catch (e) {
-      _showInlineError(e);
+      reportError(e);
     }
   }
 
@@ -182,21 +192,22 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     required String uid,
     required String label,
   }) async {
+    final authProvider = context.read<AuthProvider>();
     final confirmed = await ConfirmAction.remove(
       context,
       itemName: label,
-      details: 'They will immediately lose access to this eatery. '
-          'They can only access again if added back or if they register again.',
+      details: 'They will be removed from this eatery and signed out. '
+          'They can rejoin later with the eatery code.',
     );
 
     if (!confirmed) return;
+    _clearInlineError();
 
     try {
-      final profile =
-          await context.read<AuthProvider>().getCurrentUserProfile();
+      final profile = await authProvider.getCurrentUserProfile();
       final eateryId = profile?['eateryId']?.toString() ?? '';
       final eateryName = profile?['eateryName']?.toString() ?? eateryId;
-      final adminUid = _getAdminUid();
+      final adminUid = authProvider.user?.uid ?? '';
       final adminFirstName = (profile?['firstName'] ?? '').toString().trim();
       final adminLastName = (profile?['lastName'] ?? '').toString().trim();
       final adminName = ('$adminFirstName $adminLastName').trim();
@@ -207,9 +218,9 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           '$finalAdminName of eatery $finalEateryName has removed you from this eatery. '
           'You will be logged out. If you believe this is a mistake, please contact your admin.';
       await FirebaseFirestore.instance.collection('users').doc(uid).set({
+        'approved': false,
         'eateryId': '',
         'eateryName': '',
-        'approved': false,
         'removalMessage': message,
         'removedAt': FieldValue.serverTimestamp(),
         'removedByUid': adminUid,
@@ -218,9 +229,14 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         'removedFromEateryName': finalEateryName,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
-      await _clearPendingApprovalNotification(uid);
+      await _clearPendingApprovalNotification(
+        uid,
+        suppressErrors: true,
+        authProvider: authProvider,
+      );
       FirebaseService.invalidateUserProfileCache(uid);
       if (!context.mounted) return;
+      _clearInlineError();
       HapticHelper.success();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Staff removed successfully')),
@@ -282,9 +298,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     final halfRate = halfDayRate is num ? halfDayRate.toDouble() : 0.0;
     final status = (existing['status'] ?? 'active').toString().trim();
 
+    final screenContext = context;
     final result = await showDialog<_StaffProfileResult>(
-      context: context,
-      builder: (context) {
+      context: screenContext,
+      builder: (dialogContext) {
         return _StaffProfileDialog(
           userName: userName,
           email: email,
@@ -297,8 +314,12 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           onRemove: isAdmin
               ? null
               : () async {
-                  Navigator.of(context).pop();
-                  await _removeStaff(context, uid: uid, label: userName);
+                  Navigator.of(dialogContext).pop();
+                  await _removeStaff(
+                    screenContext,
+                    uid: uid,
+                    label: userName,
+                  );
                 },
         );
       },

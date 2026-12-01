@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/firebase_core_platform_interface.dart';
@@ -183,5 +185,59 @@ void main() {
     expect(find.text('Eatery Name'), findsNothing);
     expect(find.text('Eatery ID'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('password fields opt out of autofill on step two',
+      (tester) async {
+    Finder fieldWithLabel(String label) {
+      return find.ancestor(
+        of: find.text(label),
+        matching: find.byType(TextFormField),
+      );
+    }
+
+    await setSurface(tester, const Size(1200, 900));
+    await tester.pumpWidget(buildDirectRegisterApp());
+    await settleAuthUi(tester);
+
+    await tester.enterText(fieldWithLabel('First Name'), 'Juan');
+    await tester.enterText(fieldWithLabel('Last Name'), 'Dela Cruz');
+    await tester.enterText(fieldWithLabel('Eatery Name'), 'Test Eatery');
+    await tester.enterText(fieldWithLabel('Phone Number'), '09171234567');
+    await tester.tap(find.byKey(const Key('register-continue')));
+    await settleAuthUi(tester);
+
+    EditableText editableFor(String label) {
+      return tester.widget<EditableText>(
+        find.descendant(
+          of: fieldWithLabel(label),
+          matching: find.byType(EditableText),
+        ),
+      );
+    }
+
+    final password = editableFor('Password');
+    final confirm = editableFor('Confirm Password');
+
+    expect(password.autofillHints, isNotNull);
+    expect(password.autofillHints, isEmpty);
+    expect(confirm.autofillHints, isNotNull);
+    expect(confirm.autofillHints, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('OTP verification does not use a deactivated context for snackbars', () {
+    final source = File('lib/screens/register_screen.dart')
+        .readAsStringSync()
+        .replaceAll('\r\n', '\n');
+    final start = source.indexOf('Future<void> _verifyCode() async {');
+    final end = source.indexOf('Widget _buildAnimatedTextField', start);
+
+    expect(start, greaterThanOrEqualTo(0));
+    expect(end, greaterThan(start));
+
+    final body = source.substring(start, end);
+    expect(body, isNot(contains('ScaffoldMessenger')));
+    expect(body, contains('setState(() => _isEmailVerified = true)'));
   });
 }

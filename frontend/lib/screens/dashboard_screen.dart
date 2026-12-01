@@ -18,6 +18,7 @@ import '../features/finance/data/finance_format.dart';
 import '../features/finance/data/finance_metrics.dart';
 import '../features/staff/data/staff_service.dart';
 import '../features/staff/presentation/screens/my_payroll_screen.dart';
+import '../utils/phone_utils.dart';
 import '../utils/staff_utils.dart';
 import '../widgets/app_brand.dart';
 import '../widgets/sage_header_button.dart';
@@ -45,6 +46,28 @@ import 'admin_tab_index.dart';
 double dashboardSidebarWidth(double screenWidth) {
   if (screenWidth >= 768) return 260;
   return (screenWidth * 0.84).clamp(248.0, 320.0).toDouble();
+}
+
+List<Map<String, dynamic>> dashboardMapList(dynamic raw) {
+  if (raw is! List) return const [];
+  return raw
+      .whereType<Map>()
+      .map((item) => Map<String, dynamic>.from(item))
+      .toList();
+}
+
+List<Map<String, dynamic>> dashboardNestedMapList(dynamic payload, String key) {
+  if (payload is List) return dashboardMapList(payload);
+  if (payload is! Map) return const [];
+
+  final data = payload['data'];
+  if (data is List) return dashboardMapList(data);
+  if (data is Map) {
+    final nested = dashboardMapList(data[key]);
+    if (nested.isNotEmpty) return nested;
+  }
+
+  return dashboardMapList(payload[key]);
 }
 
 class DashboardScreen extends StatefulWidget {
@@ -102,7 +125,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     0: DateTime.now(),
   };
   final Map<int, int> _tabGenerations = <int, int>{};
-  final Map<String, Widget> _tabWidgetCache = <String, Widget>{};
   bool _isRoleLoading = true;
   String? _roleError;
   bool _isAdmin = false;
@@ -127,6 +149,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
   StreamSubscription<String>? _aiNavigationSub;
   bool _sidebarVisible = true;
   bool _removalDialogShown = false;
+  bool _profileSetupRequired = false;
+  bool _isProfileSetupSaving = false;
+  String? _profileSetupError;
+  final GlobalKey<FormState> _profileSetupFormKey = GlobalKey<FormState>();
+  final TextEditingController _setupFirstNameController =
+      TextEditingController();
+  final TextEditingController _setupLastNameController =
+      TextEditingController();
+  final TextEditingController _setupEateryIdController =
+      TextEditingController();
+  final TextEditingController _setupPhoneController = TextEditingController();
 
   bool get _isAdminRole {
     return _isAdmin && _adminViewEnabled;
@@ -242,6 +275,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         if (!snap.exists) return;
 
         final data = snap.data() ?? <String, dynamic>{};
+        final nextDisplayName = staffDisplayName(data, snap.id);
+        if (nextDisplayName.isNotEmpty && nextDisplayName != _displayName) {
+          setState(() => _displayName = nextDisplayName);
+        }
         final removalMessage = (data['removalMessage'] ?? '').toString().trim();
         final removedAt = data['removedAt'];
         final removedFromEateryId =
@@ -348,6 +385,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _notificationTriggers.dispose();
     _globalSearchController.dispose();
     _globalSearchQuery.dispose();
+    _setupFirstNameController.dispose();
+    _setupLastNameController.dispose();
+    _setupEateryIdController.dispose();
+    _setupPhoneController.dispose();
     _userDocSub?.cancel();
     _aiNavigationSub?.cancel();
     super.dispose();
@@ -383,6 +424,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
     if (uid != _lastLoadedUid) {
       _lastLoadedUid = uid;
+      _startUserDocListener();
       _loadRole();
     }
   }
@@ -402,37 +444,47 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _isRoleLoading = true;
         _roleError = null;
+        _profileSetupError = null;
       });
       _syncAssistantAccess();
     }
 
     try {
-      final profile = await context
-          .read<AuthProvider>()
-          .getCurrentUserProfile()
+      final profile = await FirebaseService.getUserProfile(uid)
           .timeout(const Duration(seconds: 12));
       if (profile == null) {
-        throw Exception('Profile not found');
+        if (!mounted) return;
+        final authUser = context.read<AuthProvider>().user;
+        final nameParts =
+            (authUser?.displayName ?? '').trim().split(RegExp(r'\s+'));
+        final firstName = nameParts.isEmpty ? '' : nameParts.first;
+        final lastName =
+            nameParts.length > 1 ? nameParts.sublist(1).join(' ') : '';
+        setState(() {
+          _profileSetupRequired = true;
+          _roleError =
+              'Your account has no profile yet. Complete setup to continue.';
+          _setupFirstNameController.text = firstName;
+          _setupLastNameController.text = lastName;
+          if (setLoadingState) {
+            _isRoleLoading = false;
+          }
+        });
+        _syncAssistantAccess();
+        return;
       }
-      final role = (profile['role'] ?? '').toString().trim().toLowerCase();
-      final dynamic isAdminRaw = profile['isAdmin'];
-      final bool isAdminFlag = isAdminRaw == true ||
-          isAdminRaw == 1 ||
-          (isAdminRaw is String && isAdminRaw.toLowerCase().trim() == 'true');
-      final isAdmin = isAdminFlag || role == 'admin';
-
-      final dynamic approvedRaw = profile['approved'];
-      final bool approved = approvedRaw == null ? true : approvedRaw == true;
+      final isAdmin = isAdminUser(profile);
+      final approved = isApprovedUser(profile);
       final eateryName = (profile['eateryName'] ?? '').toString().trim();
       final eateryId = (profile['eateryId'] ?? '').toString().trim();
-      final firstName = (profile['firstName'] ?? '').toString().trim();
-      final lastName = (profile['lastName'] ?? '').toString().trim();
-      final displayName = ('$firstName $lastName').trim();
+      final displayName = staffDisplayName(profile, uid);
       if (!mounted) return;
       final roleChanged = isAdmin != _isAdmin;
       setState(() {
         _isAdmin = isAdmin;
         _isApprovedStaff = approved;
+        _profileSetupRequired = false;
+        _profileSetupError = null;
         _eateryName = eateryName;
         _eateryId = eateryId;
         _displayName = displayName;
@@ -480,6 +532,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
+        _profileSetupRequired = false;
         _roleError =
             "We couldn't load your details just now. Please refresh in a moment.";
         if (setLoadingState) {
@@ -501,6 +554,74 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (!mounted) return;
       setState(() {
         _isApprovalRefreshing = false;
+      });
+    }
+  }
+
+  Future<void> _completeMissingProfile() async {
+    if (!(_profileSetupFormKey.currentState?.validate() ?? false)) return;
+    final authProvider = context.read<AuthProvider>();
+    final uid = authProvider.user?.uid;
+    if (uid == null || uid.isEmpty) {
+      await authProvider.logout();
+      return;
+    }
+
+    final firstName = _setupFirstNameController.text.trim();
+    final lastName = _setupLastNameController.text.trim();
+    final eateryId = _setupEateryIdController.text.trim().toUpperCase();
+    final phone = PhoneUtils.normalizePhMobile(_setupPhoneController.text);
+    if (phone == null) {
+      if (!mounted) return;
+      setState(() {
+        _profileSetupError = 'Enter a valid Philippine mobile number.';
+      });
+      return;
+    }
+
+    setState(() {
+      _isProfileSetupSaving = true;
+      _profileSetupError = null;
+    });
+
+    try {
+      final eatery = await FirebaseService.getEatery(eateryId)
+          .timeout(const Duration(seconds: 12));
+      if (eatery == null) {
+        throw Exception(
+            'That eatery ID was not found. Check it with your admin and try again.');
+      }
+      final displayName = ('$firstName $lastName').trim();
+      await FirebaseService.createUserProfile(uid, {
+        'firstName': firstName,
+        'lastName': lastName,
+        'displayName': displayName,
+        'name': displayName,
+        'email': authProvider.user?.email ?? '',
+        'phone': phone,
+        'role': 'staff',
+        'isAdmin': false,
+        'approved': false,
+        'eateryId': eateryId,
+        'eateryName': (eatery['name'] ?? '').toString().trim(),
+      });
+      await authProvider.user?.updateDisplayName(displayName);
+      FirebaseService.invalidateUserProfileCache(uid);
+      if (!mounted) return;
+      setState(() {
+        _isProfileSetupSaving = false;
+        _profileSetupRequired = false;
+        _roleError = null;
+      });
+      await _loadRole();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isProfileSetupSaving = false;
+        _profileSetupError = e
+            .toString()
+            .replaceFirst('Exception: Failed to create user profile: ', '')
+            .replaceFirst('Exception: ', '');
       });
     }
   }
@@ -553,13 +674,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
     final generation = _tabGenerations[index] ?? 0;
     final key = fixedKey ?? ValueKey('tab_$index#$generation');
-    final cacheKey = '${_isAdminRole ? 'admin' : 'staff'}:$index:$generation:'
-        '$_globalSearchQuery:$_staffManagementInitialTab';
-    final cached = _tabWidgetCache[cacheKey];
-    if (cached != null) return cached;
-    final tab = builder(key);
-    _tabWidgetCache[cacheKey] = tab;
-    return tab;
+    return builder(key);
   }
 
   void _setAdminViewEnabled(bool enabled) {
@@ -724,7 +839,137 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return null;
   }
 
+  Widget _buildProfileSetupBody() {
+    final subtitleStyle =
+        TextStyle(color: Colors.white.withValues(alpha: 0.62));
+    final fieldBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide.none,
+    );
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Form(
+            key: _profileSetupFormKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.person_add_alt_1, size: 44),
+                const SizedBox(height: 12),
+                const Text(
+                  'Finish your account setup',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 18),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Your sign-in was created but your staff profile is missing. '
+                  'Enter the eatery ID your admin gave you to continue.',
+                  textAlign: TextAlign.center,
+                  style: subtitleStyle,
+                ),
+                const SizedBox(height: 20),
+                TextFormField(
+                  controller: _setupFirstNameController,
+                  decoration: InputDecoration(
+                    labelText: 'First name',
+                    filled: true,
+                    border: fieldBorder,
+                  ),
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Enter your first name.'
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _setupLastNameController,
+                  decoration: InputDecoration(
+                    labelText: 'Last name',
+                    filled: true,
+                    border: fieldBorder,
+                  ),
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Enter your last name.'
+                      : null,
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _setupEateryIdController,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    labelText: 'Eatery ID',
+                    filled: true,
+                    border: fieldBorder,
+                  ),
+                  validator: (value) {
+                    final eateryId = (value ?? '').trim().toUpperCase();
+                    if (eateryId.isEmpty) return 'Enter your eatery ID.';
+                    if (!RegExp(r'^[A-Z0-9]+$').hasMatch(eateryId)) {
+                      return 'Use the eatery ID your admin gave you.';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _setupPhoneController,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: 'Mobile number',
+                    hintText: '09171234567',
+                    filled: true,
+                    border: fieldBorder,
+                  ),
+                  validator: (value) => PhoneUtils.isValidPhMobile(value)
+                      ? null
+                      : 'Enter a valid Philippine mobile number.',
+                ),
+                if (_profileSetupError != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _profileSetupError!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.redAccent),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed:
+                      _isProfileSetupSaving ? null : _completeMissingProfile,
+                  child: _isProfileSetupSaving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Complete setup'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Your account will remain pending until an admin approves it.',
+                  textAlign: TextAlign.center,
+                  style: subtitleStyle,
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: () => context.read<AuthProvider>().logout(),
+                  child: const Text('Logout'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildRoleErrorBody() {
+    if (_profileSetupRequired) {
+      return _buildProfileSetupBody();
+    }
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -1179,7 +1424,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildSidebar() {
-    final email = context.read<AuthProvider>().user?.email ?? '';
+    final authUser = context.read<AuthProvider>().user;
+    final authDisplayName = (authUser?.displayName ?? '').trim();
+    final sidebarName = _displayName.trim().isNotEmpty
+        ? _displayName.trim()
+        : (authDisplayName.isNotEmpty ? authDisplayName : 'Account');
     final roleLabel = _isAdmin ? 'Admin' : 'Staff';
     final notificationUnreadCount =
         context.watch<NotificationBadgeProvider>().unreadCount;
@@ -1245,9 +1494,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _displayName.isNotEmpty
-                            ? _displayName
-                            : (email.isNotEmpty ? email : 'Account'),
+                        sidebarName,
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -1304,7 +1551,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ? Icons.swap_horiz
                         : Icons.admin_panel_settings_outlined,
                     label: _adminViewEnabled
-                        ? 'Switch to Main Dashboard'
+                        ? 'Switch to Staff View'
                         : 'Switch to Admin Dashboard',
                     selected: false,
                     onTap: () {
@@ -1572,26 +1819,14 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
 
       List<Map<String, dynamic>> asList(dynamic raw) {
         try {
-          if (raw is List)
-            return raw
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList();
+          final direct = dashboardNestedMapList(raw, 'items');
+          if (direct.isNotEmpty) return direct;
           if (raw is! Map) return const [];
           final data = raw['data'];
-          if (data is List)
-            return data
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList();
           if (data is Map) {
             for (final k in const ['items', 'orders', 'dailySales']) {
-              final v = data[k];
-              if (v is List)
-                return v
-                    .whereType<Map>()
-                    .map((e) => Map<String, dynamic>.from(e))
-                    .toList();
+              final nested = dashboardMapList(data[k]);
+              if (nested.isNotEmpty) return nested;
             }
           }
         } catch (_) {}
@@ -1602,14 +1837,14 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
       final lowStock = asList(results[1]);
       final payables = asList(results[2]);
       final expenses = asList(results[3]);
-      final itemPerfRaw = results[4] as Map<String, dynamic>? ?? const {};
-      final itemPerformance = List<Map<String, dynamic>>.from(
-          itemPerfRaw['data']?['items'] ?? itemPerfRaw['items'] ?? const []);
-      final salesRaw = results[5] as Map<String, dynamic>? ?? const {};
-      final dailySales = List<Map<String, dynamic>>.from(salesRaw['data']
-              ?['dailySales'] ??
-          salesRaw['dailySales'] ??
-          const []);
+      final itemPerfRaw = results[4] is Map<String, dynamic>
+          ? results[4] as Map<String, dynamic>
+          : const <String, dynamic>{};
+      final itemPerformance = dashboardNestedMapList(itemPerfRaw, 'items');
+      final salesRaw = results[5] is Map<String, dynamic>
+          ? results[5] as Map<String, dynamic>
+          : const <String, dynamic>{};
+      final dailySales = dashboardNestedMapList(salesRaw, 'dailySales');
       final stockMovements = asList(results[6]);
       final inventoryItems = asList(results[7]);
       final damagedItems = asList(results[8]);

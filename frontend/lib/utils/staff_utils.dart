@@ -29,9 +29,13 @@ bool isApprovedUser(Map<String, dynamic> data) {
   return true;
 }
 
+/// True when an admin has removed this user from their eatery.
+bool isRemovedStaff(Map<String, dynamic> data) =>
+    (data['removalMessage'] ?? '').toString().trim().isNotEmpty;
+
 /// A staff member (non-admin) who still needs an admin to approve them.
 bool isPendingStaff(Map<String, dynamic> data) =>
-    !isAdminUser(data) && !isApprovedUser(data);
+    !isAdminUser(data) && !isApprovedUser(data) && !isRemovedStaff(data);
 
 /// Display name with sensible fallbacks: full name → email → uid.
 String staffDisplayName(Map<String, dynamic> data, String uid) {

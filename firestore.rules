@@ -385,26 +385,50 @@ service cloud.firestore {
         && request.resource.data.eateryId == resource.data.eateryId
         && request.resource.data.approved == resource.data.approved;
 
-      // Admins may only approve same-eatery staff. Role, admin status and
-      // eatery membership are immutable through this path; all other user
-      // profile changes require a privileged (Admin SDK) write.
+      // Admins may approve or remove same-eatery staff. Role and admin status
+      // are immutable through this path. Removal may blank membership for the
+      // legacy client; moving a user to another eatery still needs Admin SDK.
       allow update: if isAdmin()
         && resource.data.eateryId == userEateryId()
         && request.resource.data.role == resource.data.role
         && request.resource.data.isAdmin == resource.data.isAdmin
-        && request.resource.data.eateryId == resource.data.eateryId
+        && (
+          request.resource.data.eateryId == resource.data.eateryId
+          || (
+            request.resource.data.eateryId == ''
+            && request.resource.data.approved == false
+            && 'removalMessage' in request.resource.data
+            && request.resource.data.removalMessage is string
+            && request.resource.data.removalMessage.size() > 0
+          )
+        )
         && (
           request.resource.data.approved == resource.data.approved
           || (
             (!('approved' in resource.data) || resource.data.approved != true)
             && request.resource.data.approved == true
           )
+          || (
+            resource.data.approved == true
+            && request.resource.data.approved == false
+            && 'removalMessage' in request.resource.data
+            && request.resource.data.removalMessage is string
+            && request.resource.data.removalMessage.size() > 0
+          )
         )
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'approved',
           'approvedBy',
           'approvedAt',
-          'updatedAt'
+          'updatedAt',
+          'removalMessage',
+          'removedAt',
+          'removedByUid',
+          'removedByName',
+          'removedFromEateryId',
+          'removedFromEateryName',
+          'eateryId',
+          'eateryName'
         ]);
 
       allow delete: if false;
@@ -415,8 +439,11 @@ service cloud.firestore {
       // exception is the minimal join metadata written by createEatery: a
       // signed-in user may read only that shape to look up an eatery ID.
       // Adding any other field to the document automatically makes it private.
-      allow get: if isEateryMember(eateryId)
-        || (isSignedIn() && isEateryJoinMetadata(resource.data));
+      allow get: if isSignedIn() && (
+        !exists(/databases/$(database)/documents/eateries/$(eateryId))
+        || isEateryMember(eateryId)
+        || isEateryJoinMetadata(resource.data)
+      );
       allow list: if false;
       allow create: if isSignedIn()
         && request.resource.data.ownerUid == request.auth.uid
