@@ -8,6 +8,7 @@ import '../features/finance/data/finance_metrics.dart';
 import '../features/inventory/domain/services/order_stock_movement.dart';
 import '../features/inventory/domain/services/recipe_consumption.dart';
 import '../utils/order_query_key.dart';
+import '../utils/staff_utils.dart';
 import 'business_context_builder.dart';
 import 'notification_service.dart';
 import 'sms_service.dart';
@@ -1912,10 +1913,12 @@ class FirebaseService {
     required List<Map<String, dynamic>> orderItems,
     required List<Map<String, dynamic>> inventory,
     String? performedBy,
+    bool staffMeal = false,
   }) async {
     final menuIds = <String>{};
     for (final item in orderItems) {
-      final menuItemId = (item['menuItemId'] ?? '').toString().trim();
+      final menuItemId =
+          (item['menuItemId'] ?? item['menuId'] ?? '').toString().trim();
       final quantity = item['quantity'] is num
           ? (item['quantity'] as num).toInt()
           : int.tryParse(item['quantity']?.toString() ?? '') ?? 0;
@@ -2025,12 +2028,18 @@ class FirebaseService {
       }
     }
 
+    final movementIdPrefix =
+        orderConsumptionMovementPrefix(staffMeal: staffMeal);
     final movementIds = plan.requiredByInventoryId.keys.toList();
     final movementSnaps = await Future.wait(
       movementIds.map(
         (id) => tx.get(
           _eaterySubcollection(eateryId, stockMovementsCollection)
-              .doc(orderConsumptionMovementId(orderId, id)),
+              .doc(orderConsumptionMovementId(
+            orderId,
+            id,
+            prefix: movementIdPrefix,
+          )),
         ),
       ),
     );
@@ -2090,11 +2099,18 @@ class FirebaseService {
       );
 
       final movementRef =
-          _eaterySubcollection(eateryId, stockMovementsCollection)
-              .doc(orderConsumptionMovementId(orderId, inventoryItemId));
+          _eaterySubcollection(eateryId, stockMovementsCollection).doc(
+        orderConsumptionMovementId(
+          orderId,
+          inventoryItemId,
+          prefix: movementIdPrefix,
+        ),
+      );
       if (movementExistsById[inventoryItemId] != true) {
         final unitCostAtEvent = _inventoryUnitCost(inventoryItem);
         final serverTime = FieldValue.serverTimestamp();
+        final isDirect = plan.lines.any((line) =>
+            line.inventoryItemId == inventoryItemId && line.source == 'direct');
         final movement = buildOrderConsumptionMovement(
           orderId: orderId,
           eateryId: eateryId,
@@ -2105,10 +2121,11 @@ class FirebaseService {
           unitCostAtEvent: unitCostAtEvent,
           timestamp: serverTime,
           performedBy: performedBy,
+          referenceType: orderConsumptionReferenceType(staffMeal: staffMeal),
+          reasonCode: orderConsumptionReasonCode(
+              direct: isDirect, staffMeal: staffMeal),
+          idPrefix: movementIdPrefix,
         );
-        final isDirect = plan.lines.any((line) =>
-            line.inventoryItemId == inventoryItemId && line.source == 'direct');
-        if (isDirect) movement['reasonCode'] = 'pos_direct_order';
         tx.set(movementRef, movement);
       }
 
@@ -4251,13 +4268,78 @@ class FirebaseService {
   static Future<Map<String, dynamic>> createStaffMealOrder(
     Map<String, dynamic> data,
   ) async {
-    final eateryId = data['eateryId']?.toString();
-    if (eateryId == null || eateryId.isEmpty) {
+    final eateryId = (data['eateryId'] ?? '').toString().trim();
+    if (eateryId.isEmpty) {
       throw Exception('Eatery ID is required');
+    }
+
+    final rawItems =
+        (data['items'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
+    final menuIds = <String>{};
+    for (final raw in rawItems) {
+      if (raw is! Map) continue;
+      final id = (raw['menuItemId'] ?? raw['menuId'] ?? raw['id'] ?? '')
+          .toString()
+          .trim();
+      if (id.isNotEmpty) menuIds.add(id);
+    }
+    if (menuIds.isEmpty) {
+      throw Exception('At least one menu item is required');
+    }
+
+    final menuSnaps = await Future.wait(
+      menuIds.map(
+        (id) => _eaterySubcollection(eateryId, menuCollection).doc(id).get(),
+      ),
+    );
+    final menuById = <String, Map<String, dynamic>>{};
+    for (final snap in menuSnaps) {
+      if (!snap.exists) {
+        throw Exception('Menu item not found (id: ${snap.id}).');
+      }
+      final menuData = snap.data() ?? <String, dynamic>{};
+      final menuEateryId = (menuData['eateryId'] ?? '').toString().trim();
+      if (menuEateryId.isEmpty || menuEateryId != eateryId) {
+        throw Exception('Access denied');
+      }
+      menuById[snap.id] = {'id': snap.id, ...menuData};
+    }
+
+    final recipeIds = <String>{};
+    for (final menu in menuById.values) {
+      final recipeId = (menu['recipeId'] ?? '').toString().trim();
+      if (recipeId.isNotEmpty) recipeIds.add(recipeId);
+    }
+    final recipeSnaps = await Future.wait(
+      recipeIds.map(
+        (id) => _eaterySubcollection(eateryId, recipesCollection).doc(id).get(),
+      ),
+    );
+    final recipeById = <String, Map<String, dynamic>>{
+      for (final snap in recipeSnaps)
+        if (snap.exists) snap.id: {'id': snap.id, ...?snap.data()},
+    };
+    final inventorySnap =
+        await _eaterySubcollection(eateryId, inventoryCollection).get();
+    final inventoryById = <String, Map<String, dynamic>>{
+      for (final doc in inventorySnap.docs)
+        doc.id: {'id': doc.id, ...doc.data()},
+    };
+
+    final items = normalizeStaffMealItems(
+      rawItems,
+      menuById: menuById,
+      recipeById: recipeById,
+      inventoryById: inventoryById,
+    );
+    if (items.isEmpty) {
+      throw Exception('At least one valid staff meal item is required');
     }
 
     final orderData = {
       ...data,
+      'eateryId': eateryId,
+      'items': items,
       'createdAt': data['createdAt'] ?? DateTime.now().toIso8601String(),
       'updatedAt': DateTime.now().toIso8601String(),
     };
@@ -4313,11 +4395,102 @@ class FirebaseService {
     if (eateryId == null || eateryId.isEmpty) {
       throw Exception('Eatery ID is required');
     }
+    final normalizedStatus = status.toString().trim().toLowerCase();
+    if (!const {'pending', 'completed', 'cancelled'}
+        .contains(normalizedStatus)) {
+      throw Exception('Unsupported staff meal status: $status');
+    }
 
-    await _eaterySubcollection(eateryId, staffMealsCollection).doc(id).update({
-      'status': status,
-      'updatedAt': DateTime.now().toIso8601String(),
-    });
+    await _requireAdmin();
+    final mealRef =
+        _eaterySubcollection(eateryId, staffMealsCollection).doc(id);
+    final inventory = normalizedStatus == 'completed'
+        ? await _loadInventoryForDeduction(eateryId)
+        : const <Map<String, dynamic>>[];
+
+    await _runTrackedTransaction('update-staff-meal-status', (tx) async {
+      final mealSnap = await tx.get(mealRef);
+      if (!mealSnap.exists) {
+        throw Exception('Meal order not found');
+      }
+      final meal = mealSnap.data() ?? <String, dynamic>{};
+      final mealEateryId = (meal['eateryId'] ?? '').toString().trim();
+      if (mealEateryId.isEmpty || mealEateryId != eateryId) {
+        throw Exception('Access denied');
+      }
+
+      final currentStatus =
+          (meal['status'] ?? '').toString().trim().toLowerCase();
+      if (currentStatus == normalizedStatus) return;
+      if (currentStatus == 'cancelled' && normalizedStatus == 'completed') {
+        throw Exception('Cancelled meal orders cannot be completed');
+      }
+
+      final now = FieldValue.serverTimestamp();
+      if (normalizedStatus != 'completed') {
+        tx.update(mealRef, {
+          'status': normalizedStatus,
+          'updatedAt': now,
+        });
+        return;
+      }
+
+      final deductedRaw = meal['inventoryDeducted'];
+      final deductionSnapshot =
+          (meal['inventoryDeductions'] as List?)?.cast<dynamic>() ??
+              const <dynamic>[];
+      final alreadyDeducted =
+          deductedRaw == true || deductionSnapshot.isNotEmpty;
+      final update = <String, dynamic>{
+        'status': 'completed',
+        'completedAt': now,
+        'updatedAt': now,
+        'inventoryDeducted': true,
+      };
+      if (alreadyDeducted) {
+        tx.set(mealRef, update, SetOptions(merge: true));
+        return;
+      }
+
+      final rawItems =
+          (meal['items'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
+      if (rawItems.isEmpty) {
+        throw Exception('Invalid staff meal payload');
+      }
+      final items = rawItems.map((raw) {
+        if (raw is Map<String, dynamic>) return raw;
+        if (raw is Map) return Map<String, dynamic>.from(raw);
+        return <String, dynamic>{};
+      }).where((item) {
+        final menuItemId =
+            (item['menuItemId'] ?? item['menuId'] ?? '').toString().trim();
+        return menuItemId.isNotEmpty;
+      }).map((item) {
+        final normalized = Map<String, dynamic>.from(item);
+        normalized['menuItemId'] =
+            (normalized['menuItemId'] ?? normalized['menuId'] ?? '')
+                .toString()
+                .trim();
+        return normalized;
+      }).toList();
+      if (items.isEmpty) {
+        throw Exception('Invalid staff meal payload');
+      }
+
+      final deduction = await _applyOrderDeduction(
+        tx: tx,
+        eateryId: eateryId,
+        orderId: id,
+        orderItems: items,
+        inventory: inventory,
+        performedBy: _auth.currentUser?.uid,
+        staffMeal: true,
+      );
+
+      update['inventoryDeductions'] = deduction.plan.toJsonLines();
+      update['inventoryPerServing'] = deduction.plan.perServingByMenuId;
+      tx.set(mealRef, update, SetOptions(merge: true));
+    }, eateryId: eateryId);
   }
 
   // User profile update methods

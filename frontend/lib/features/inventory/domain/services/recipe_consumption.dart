@@ -157,7 +157,8 @@ class RecipeConsumption {
     final recipeMenuItemIds = <String>{};
 
     for (final raw in orderItems) {
-      final menuItemId = (raw['menuItemId'] ?? '').toString().trim();
+      final menuItemId =
+          (raw['menuItemId'] ?? raw['menuId'] ?? '').toString().trim();
       final quantityRaw = raw['quantity'];
       final quantity = quantityRaw is num
           ? quantityRaw.toInt()

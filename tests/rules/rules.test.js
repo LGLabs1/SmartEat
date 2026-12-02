@@ -429,3 +429,41 @@ test('users: admin can remove and restore same-eatery staff', async () => {
     }),
   );
 });
+
+test('staff meals: completion may write inventory deduction metadata', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+  const ref = 'eateries/E1/staff_meals/m1';
+  const meal = {
+    eateryId: 'E1',
+    staffId: 'staff',
+    staffName: 'Seed Staff',
+    items: [
+      {
+        menuItemId: 'menu-1',
+        menuId: 'menu-1',
+        name: 'Adobo',
+        quantity: 1,
+        price: 45,
+      },
+    ],
+    status: 'pending',
+  };
+
+  await assertSucceeds(staff.doc(ref).set(meal));
+  await assertFails(staff.doc(ref).update({ status: 'completed' }));
+  await assertSucceeds(
+    admin.doc(ref).update({
+      status: 'completed',
+      completedAt: new Date(),
+      inventoryDeducted: true,
+      inventoryDeductions: [{ inventoryItemId: 'inv-1', quantityBase: 1 }],
+      inventoryPerServing: {
+        'menu-1': {'inv-1': 1},
+      },
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(admin.doc(ref).update({ inventoryDeducted: false }));
+});

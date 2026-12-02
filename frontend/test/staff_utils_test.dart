@@ -312,6 +312,62 @@ void main() {
     });
   });
 
+  group('staffMealUnitCost', () {
+    test('prefers menu serving cost over selling price', () {
+      expect(
+        staffMealUnitCost({'costPerServing': 45, 'price': 120}),
+        45,
+      );
+    });
+
+    test('falls back through recipe and direct inventory costs', () {
+      expect(
+        staffMealUnitCost(
+          {'recipeId': 'r1'},
+          recipeById: {
+            'r1': {'costPerServing': 32.5},
+          },
+        ),
+        32.5,
+      );
+      expect(
+        staffMealUnitCost(
+          {'inventoryItemId': 'i1'},
+          inventoryById: {
+            'i1': {'unitCost': 18, 'lastPurchaseCost': 20},
+          },
+        ),
+        18,
+      );
+    });
+  });
+
+  group('normalizeStaffMealItems', () {
+    test('stores menu item id and cost-based price', () {
+      final items = normalizeStaffMealItems(
+        [
+          {'menuId': 'm1', 'quantity': 2},
+        ],
+        menuById: {
+          'm1': {
+            'id': 'm1',
+            'name': 'Adobo',
+            'price': 120,
+            'costPerServing': 45,
+          },
+        },
+      );
+
+      expect(items, hasLength(1));
+      expect(items.first['menuItemId'], 'm1');
+      expect(items.first['menuId'], 'm1');
+      expect(items.first['price'], 45);
+      expect(items.first['unitCost'], 45);
+      expect(items.first['sellingPrice'], 120);
+      expect(items.first['subtotal'], 90);
+    });
+  });
+
   group('staffMealOrderTotal', () {
     test('multiplies price by quantity across items', () {
       final total = staffMealOrderTotal({

@@ -43,5 +43,34 @@ void main() {
       expect(movement['timestamp'], timestamp);
       expect(movement['createdAt'], timestamp);
     });
+
+    test('staff meal movements use distinct ids and reason codes', () {
+      final timestamp = DateTime(2026, 12, 2, 10, 30);
+      final movement = buildOrderConsumptionMovement(
+        orderId: 'meal-1',
+        eateryId: 'eatery-1',
+        itemId: 'item-7',
+        qtyBeforeBase: 12,
+        qtyAfterBase: 10,
+        changeBase: -2,
+        unitCostAtEvent: 20,
+        timestamp: timestamp,
+        referenceType: orderConsumptionReferenceType(staffMeal: true),
+        reasonCode: orderConsumptionReasonCode(
+          direct: false,
+          staffMeal: true,
+        ),
+        idPrefix: orderConsumptionMovementPrefix(staffMeal: true),
+      );
+
+      expect(movement['id'], 'staff_meal_meal-1_item-7');
+      expect(movement['referenceType'], 'staff_meal');
+      expect(movement['reasonCode'], 'staff_meal_recipe_order');
+      expect(movement['totalCostImpact'], -40);
+      expect(
+        orderConsumptionReasonCode(direct: true, staffMeal: true),
+        'staff_meal_direct_order',
+      );
+    });
   });
 }

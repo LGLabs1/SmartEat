@@ -188,6 +188,93 @@ String staffInitials(String name) {
   return (paid: paid, advances: advances, count: count);
 }
 
+double _positiveStaffMealValue(dynamic value) {
+  final parsed = value is num
+      ? value.toDouble()
+      : double.tryParse(value?.toString().trim() ?? '');
+  return parsed != null && parsed > 0 ? parsed : 0.0;
+}
+
+double staffMealUnitCost(
+  Map<String, dynamic> menuItem, {
+  Map<String, Map<String, dynamic>> recipeById = const {},
+  Map<String, Map<String, dynamic>> inventoryById = const {},
+}) {
+  final menuCost = _positiveStaffMealValue(menuItem['costPerServing']);
+  if (menuCost > 0) return menuCost;
+  final legacyMenuCost = _positiveStaffMealValue(menuItem['costPerUnit']);
+  if (legacyMenuCost > 0) return legacyMenuCost;
+
+  final recipeId = (menuItem['recipeId'] ?? '').toString().trim();
+  final recipe = recipeById[recipeId];
+  if (recipe != null) {
+    final recipeCost = _positiveStaffMealValue(recipe['costPerServing']);
+    if (recipeCost > 0) return recipeCost;
+    final batchCost = _positiveStaffMealValue(recipe['batchCost']);
+    final servings = _positiveStaffMealValue(recipe['baseServings']);
+    if (batchCost > 0 && servings > 0) return batchCost / servings;
+  }
+
+  final inventoryId = (menuItem['inventoryItemId'] ?? '').toString().trim();
+  final inventory = inventoryById[inventoryId];
+  if (inventory != null) {
+    final unitCost = _positiveStaffMealValue(inventory['unitCost']);
+    if (unitCost > 0) return unitCost;
+    final lastPurchaseCost =
+        _positiveStaffMealValue(inventory['lastPurchaseCost']);
+    if (lastPurchaseCost > 0) return lastPurchaseCost;
+    return _positiveStaffMealValue(inventory['avgCost']);
+  }
+
+  return 0.0;
+}
+
+List<Map<String, dynamic>> normalizeStaffMealItems(
+  Iterable<dynamic> rawItems, {
+  required Map<String, Map<String, dynamic>> menuById,
+  Map<String, Map<String, dynamic>> recipeById = const {},
+  Map<String, Map<String, dynamic>> inventoryById = const {},
+}) {
+  final normalized = <Map<String, dynamic>>[];
+  for (final raw in rawItems) {
+    if (raw is! Map) continue;
+    final item = Map<String, dynamic>.from(raw);
+    final menuItemId =
+        (item['menuItemId'] ?? item['menuId'] ?? item['id'] ?? '')
+            .toString()
+            .trim();
+    if (menuItemId.isEmpty) continue;
+
+    final menu = menuById[menuItemId] ?? item;
+    final quantityRaw = item['quantity'];
+    final quantity = quantityRaw is num
+        ? quantityRaw.toInt()
+        : int.tryParse(quantityRaw?.toString() ?? '') ?? 0;
+    if (quantity <= 0) continue;
+
+    final unitCost = staffMealUnitCost(
+      menu,
+      recipeById: recipeById,
+      inventoryById: inventoryById,
+    );
+    final sellingPrice = _positiveStaffMealValue(
+      menu['price'] ?? item['sellingPrice'] ?? item['price'],
+    );
+
+    normalized.add({
+      'menuItemId': menuItemId,
+      'menuId': menuItemId,
+      'name': (menu['name'] ?? item['name'] ?? 'Item').toString(),
+      'quantity': quantity,
+      'price': unitCost,
+      'unitCost': unitCost,
+      'sellingPrice': sellingPrice,
+      'subtotal': unitCost * quantity,
+    });
+  }
+  return normalized;
+}
+
 /// Total value of a staff meal order from its `items` list.
 ///
 /// Each item is expected to carry numeric `price` and `quantity` fields.

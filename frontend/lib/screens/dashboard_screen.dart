@@ -3520,6 +3520,8 @@ class StaffMealDialog extends StatefulWidget {
 class _StaffMealDialogState extends State<StaffMealDialog> {
   bool _isLoading = false;
   List<Map<String, dynamic>> _menuItems = [];
+  Map<String, Map<String, dynamic>> _recipeById = {};
+  Map<String, Map<String, dynamic>> _inventoryById = {};
   final Map<String, int> _selectedItems = {};
   final TextEditingController _notesController = TextEditingController();
 
@@ -3538,25 +3540,45 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
   Future<void> _loadMenuItems() async {
     setState(() => _isLoading = true);
     try {
-      final response = await ApiService.getMenuItems();
-      if (response['data'] != null) {
-        final items = (response['data'] as List)
-            .where((item) => item['isAvailable'] == true)
-            .toList();
-        setState(() {
-          _menuItems = List<Map<String, dynamic>>.from(items);
-          _isLoading = false;
-        });
-      }
+      final responses = await Future.wait([
+        ApiService.getMenuItems(),
+        ApiService.getRecipes(),
+        ApiService.getInventoryItems(),
+      ]);
+      final menuItems = dashboardMapList(responses[0]['data'])
+          .where((item) => item['isAvailable'] == true)
+          .toList();
+      final recipes = dashboardMapList(responses[1]['data']);
+      final inventory = dashboardMapList(responses[2]['data']);
+      if (!mounted) return;
+      setState(() {
+        _recipeById = {
+          for (final recipe in recipes)
+            if ((recipe['id'] ?? '').toString().trim().isNotEmpty)
+              (recipe['id'] ?? '').toString().trim(): recipe,
+        };
+        _inventoryById = {
+          for (final item in inventory)
+            if ((item['id'] ?? '').toString().trim().isNotEmpty)
+              (item['id'] ?? '').toString().trim(): item,
+        };
+        _menuItems = menuItems;
+        _isLoading = false;
+      });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load menu: $e')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to load menu: $e')),
+      );
     }
   }
+
+  double _menuCost(Map<String, dynamic> menuItem) => staffMealUnitCost(
+        menuItem,
+        recipeById: _recipeById,
+        inventoryById: _inventoryById,
+      );
 
   void _updateQuantity(String itemId, int delta) {
     setState(() {
@@ -3584,15 +3606,25 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
       final profile =
           await context.read<AuthProvider>().getCurrentUserProfile();
 
-      final items = _selectedItems.entries.map((entry) {
-        final menuItem = _menuItems.firstWhere((i) => i['id'] == entry.key);
-        return {
-          'menuId': entry.key,
-          'name': menuItem['name'],
-          'quantity': entry.value,
-          'price': menuItem['price'] ?? 0,
-        };
-      }).toList();
+      final menuById = <String, Map<String, dynamic>>{
+        for (final item in _menuItems)
+          if ((item['id'] ?? '').toString().trim().isNotEmpty)
+            (item['id'] ?? '').toString().trim(): item,
+      };
+      final items = normalizeStaffMealItems(
+        _selectedItems.entries.map((entry) {
+          final menuItem = _menuItems.firstWhere((i) => i['id'] == entry.key);
+          return {
+            'menuId': entry.key,
+            'name': menuItem['name'],
+            'quantity': entry.value,
+            'price': menuItem['price'] ?? 0,
+          };
+        }),
+        menuById: menuById,
+        recipeById: _recipeById,
+        inventoryById: _inventoryById,
+      );
 
       await ApiService.createStaffMealOrder({
         'staffId': user?.uid,
@@ -3625,8 +3657,7 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
     double total = 0;
     for (final entry in _selectedItems.entries) {
       final menuItem = _menuItems.firstWhere((i) => i['id'] == entry.key);
-      final price = (menuItem['price'] as num?)?.toDouble() ?? 0;
-      total += price * entry.value;
+      total += _menuCost(menuItem) * entry.value;
     }
     return total;
   }
@@ -3679,7 +3710,7 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
                                 dense: true,
                                 title: Text(item['name'] ?? 'Unknown'),
                                 subtitle: Text(
-                                  '₱${(item['price'] as num?)?.toStringAsFixed(2) ?? '0.00'}',
+                                  'Cost: ₱${_menuCost(item).toStringAsFixed(2)}',
                                 ),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -3719,7 +3750,7 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          'Total:',
+                          'Total cost:',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
