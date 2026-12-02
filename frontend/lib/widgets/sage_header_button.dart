@@ -131,7 +131,13 @@ class _SageHeaderButtonState extends State<SageHeaderButton> {
       child: Tooltip(
         message: 'Ask Sage',
         child: GestureDetector(
-          onTap: provider.togglePanel,
+          onTap: () {
+            if (Theme.of(context).platform == TargetPlatform.android) {
+              provider.setFullScreen(true);
+            } else {
+              provider.togglePanel();
+            }
+          },
           onLongPress: () {
             final content = provider.popupContent ??
                 (provider.activeInsights.isNotEmpty

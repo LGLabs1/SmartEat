@@ -55,6 +55,7 @@ class _POSScreenState extends State<POSScreen> {
   final Map<String, int> _baselineQtyByMenuId = {};
   bool _isPrefilling = false;
   String _selectedCategory = 'All';
+  bool _showMenuList = false;
   List<String> _pinnedItemIds = [];
 
   bool _receiptPrintingEnabled = false;
@@ -944,45 +945,189 @@ class _POSScreenState extends State<POSScreen> {
     );
   }
 
-  Widget _buildCategoryChips() {
+  Widget _buildCatalogControls() {
     final cats = _availableCategories();
-    if (cats.length <= 1) return const SizedBox(height: 0);
-
     final theme = Theme.of(context);
     return SizedBox(
       height: 44,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        itemCount: cats.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final cat = cats[index];
-          final selected = _selectedCategory == cat;
-          return ChoiceChip(
-            label: Text(
-              cat,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(
-                fontWeight: FontWeight.w700,
-                color: selected
-                    ? theme.colorScheme.onPrimary
-                    : theme.colorScheme.onSurface,
-              ),
+      child: Row(
+        children: [
+          Expanded(
+            child: cats.length <= 1
+                ? const SizedBox.shrink()
+                : ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    itemCount: cats.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (context, index) {
+                      final cat = cats[index];
+                      final selected = _selectedCategory == cat;
+                      return ChoiceChip(
+                        label: Text(
+                          cat,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: selected
+                                ? theme.colorScheme.onPrimary
+                                : theme.colorScheme.onSurface,
+                          ),
+                        ),
+                        selected: selected,
+                        onSelected: (_) {
+                          setState(() {
+                            _selectedCategory = cat;
+                          });
+                        },
+                        selectedColor: theme.colorScheme.primary,
+                        backgroundColor: theme.colorScheme.surface,
+                        side: BorderSide(color: theme.colorScheme.outline),
+                      );
+                    },
+                  ),
+          ),
+          IconButton(
+            tooltip:
+                _showMenuList ? 'Switch to grid view' : 'Switch to list view',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _showMenuList = !_showMenuList),
+            icon: Icon(
+              _showMenuList
+                  ? Icons.grid_view_outlined
+                  : Icons.view_list_outlined,
             ),
-            selected: selected,
-            onSelected: (_) {
-              setState(() {
-                _selectedCategory = cat;
-              });
-            },
-            selectedColor: theme.colorScheme.primary,
-            backgroundColor: theme.colorScheme.surface,
-            side: BorderSide(color: theme.colorScheme.outline),
-          );
-        },
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _buildMenuList(List<Map<String, dynamic>> items) {
+    if (items.isEmpty) {
+      return const Center(child: Text('No menu items found.'));
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(12),
+      itemCount: items.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final item = items[index];
+        final id = (item['id'] ?? '').toString().trim();
+        final quantity = id.isEmpty ? 0 : _qtyInCart(id);
+        final inventoryItemId = (item['inventoryItemId'] ?? '').toString();
+        final recipeId = (item['recipeId'] ?? '').toString();
+        final isLinked = inventoryItemId.isNotEmpty || recipeId.isNotEmpty;
+        final servingsRaw = item['availableServings'];
+        final servings = servingsRaw is num
+            ? servingsRaw.toInt()
+            : int.tryParse((servingsRaw ?? '').toString()) ?? 0;
+        final manualAvailability = item['isAvailable'];
+        final manualOn = manualAvailability is bool ? manualAvailability : true;
+        final rawIssues = item['stockIssues'];
+        final hasStockIssues = rawIssues is List && rawIssues.isNotEmpty;
+        final unavailabilityReason = menuUnavailabilityReason(item);
+        final isAvailable =
+            manualOn && !(isLinked && (servings <= 0 || hasStockIssues));
+        final status =
+            unavailabilityReason.isEmpty ? 'Available' : unavailabilityReason;
+        final priceRaw = item['price'] ?? 0;
+        final price = priceRaw is num
+            ? priceRaw.toDouble()
+            : double.tryParse(priceRaw.toString()) ?? 0.0;
+        final category = (item['category'] ?? '').toString().trim();
+
+        return Card(
+          margin: EdgeInsets.zero,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.circle,
+                  size: 10,
+                  color: isAvailable
+                      ? Theme.of(context).colorScheme.secondary
+                      : Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (item['name'] ?? '').toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        [if (category.isNotEmpty) category, status].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '₱${price.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        color: AppTheme.sageCyan,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    if (quantity > 0)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Remove one',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _setQtyForItem(item, quantity - 1),
+                            icon: const Icon(Icons.remove_circle_outline),
+                          ),
+                          Text(
+                            '$quantity',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          IconButton(
+                            tooltip: 'Add one',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: isAvailable
+                                ? () => _setQtyForItem(item, quantity + 1)
+                                : null,
+                            icon: const Icon(Icons.add_circle_outline),
+                          ),
+                        ],
+                      )
+                    else
+                      IconButton(
+                        tooltip: isAvailable ? 'Add to cart' : status,
+                        visualDensity: VisualDensity.compact,
+                        onPressed:
+                            isAvailable ? () => _setQtyForItem(item, 1) : null,
+                        icon: const Icon(Icons.add_shopping_cart_outlined),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1598,7 +1743,7 @@ class _POSScreenState extends State<POSScreen> {
                           ? Column(
                               children: [
                                 _buildInlineErrorBanner(),
-                                _buildCategoryChips(),
+                                _buildCatalogControls(),
                                 Expanded(
                                   child: showInitialSkeleton
                                       ? SkeletonPOS(
@@ -1606,46 +1751,54 @@ class _POSScreenState extends State<POSScreen> {
                                           childAspectRatio: childAspectRatio,
                                           isCompact: isCompact,
                                         )
-                                      : (_selectedCategory == 'All'
-                                          ? _buildMenuByCategory(
-                                              items: filteredMenuItems,
-                                              crossAxisCount: crossAxisCount,
-                                              childAspectRatio:
-                                                  childAspectRatio,
-                                            )
-                                          : GridView.builder(
-                                              padding: const EdgeInsets.all(12),
-                                              gridDelegate:
-                                                  SliverGridDelegateWithFixedCrossAxisCount(
-                                                crossAxisCount: crossAxisCount,
-                                                childAspectRatio:
-                                                    childAspectRatio,
-                                                crossAxisSpacing: 12,
-                                                mainAxisSpacing: 12,
-                                              ),
-                                              itemCount:
-                                                  filteredMenuItems.length,
-                                              itemBuilder: (context, index) {
-                                                final item =
-                                                    filteredMenuItems[index];
-                                                final id = (item['id'] ?? '')
-                                                    .toString()
-                                                    .trim();
-                                                final qty = id.isEmpty
-                                                    ? 0
-                                                    : _qtyInCart(id);
-                                                return _MenuItemCard(
-                                                  item: item,
-                                                  quantityInCart: qty,
-                                                  onIncrement: () =>
-                                                      _setQtyForItem(
-                                                          item, qty + 1),
-                                                  onDecrement: () =>
-                                                      _setQtyForItem(
-                                                          item, qty - 1),
-                                                );
-                                              },
-                                            )),
+                                      : (_showMenuList
+                                          ? _buildMenuList(filteredMenuItems)
+                                          : _selectedCategory == 'All'
+                                              ? _buildMenuByCategory(
+                                                  items: filteredMenuItems,
+                                                  crossAxisCount:
+                                                      crossAxisCount,
+                                                  childAspectRatio:
+                                                      childAspectRatio,
+                                                )
+                                              : GridView.builder(
+                                                  padding:
+                                                      const EdgeInsets.all(12),
+                                                  gridDelegate:
+                                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                                    crossAxisCount:
+                                                        crossAxisCount,
+                                                    childAspectRatio:
+                                                        childAspectRatio,
+                                                    crossAxisSpacing: 12,
+                                                    mainAxisSpacing: 12,
+                                                  ),
+                                                  itemCount:
+                                                      filteredMenuItems.length,
+                                                  itemBuilder:
+                                                      (context, index) {
+                                                    final item =
+                                                        filteredMenuItems[
+                                                            index];
+                                                    final id =
+                                                        (item['id'] ?? '')
+                                                            .toString()
+                                                            .trim();
+                                                    final qty = id.isEmpty
+                                                        ? 0
+                                                        : _qtyInCart(id);
+                                                    return _MenuItemCard(
+                                                      item: item,
+                                                      quantityInCart: qty,
+                                                      onIncrement: () =>
+                                                          _setQtyForItem(
+                                                              item, qty + 1),
+                                                      onDecrement: () =>
+                                                          _setQtyForItem(
+                                                              item, qty - 1),
+                                                    );
+                                                  },
+                                                )),
                                 ),
                               ],
                             )
@@ -1656,7 +1809,7 @@ class _POSScreenState extends State<POSScreen> {
                                   child: Column(
                                     children: [
                                       _buildInlineErrorBanner(),
-                                      _buildCategoryChips(),
+                                      _buildCatalogControls(),
                                       Expanded(
                                         child: showInitialSkeleton
                                             ? SkeletonPOS(
@@ -1665,53 +1818,60 @@ class _POSScreenState extends State<POSScreen> {
                                                     childAspectRatio,
                                                 isCompact: isCompact,
                                               )
-                                            : (_selectedCategory == 'All'
-                                                ? _buildMenuByCategory(
-                                                    items: filteredMenuItems,
-                                                    crossAxisCount:
-                                                        crossAxisCount,
-                                                    childAspectRatio:
-                                                        childAspectRatio,
-                                                  )
-                                                : GridView.builder(
-                                                    padding:
-                                                        const EdgeInsets.all(
-                                                            12),
-                                                    gridDelegate:
-                                                        SliverGridDelegateWithFixedCrossAxisCount(
-                                                      crossAxisCount:
-                                                          crossAxisCount,
-                                                      childAspectRatio:
-                                                          childAspectRatio,
-                                                      crossAxisSpacing: 12,
-                                                      mainAxisSpacing: 12,
-                                                    ),
-                                                    itemCount: filteredMenuItems
-                                                        .length,
-                                                    itemBuilder:
-                                                        (context, index) {
-                                                      final item =
-                                                          filteredMenuItems[
-                                                              index];
-                                                      final id =
-                                                          (item['id'] ?? '')
-                                                              .toString()
-                                                              .trim();
-                                                      final qty = id.isEmpty
-                                                          ? 0
-                                                          : _qtyInCart(id);
-                                                      return _MenuItemCard(
-                                                        item: item,
-                                                        quantityInCart: qty,
-                                                        onIncrement: () =>
-                                                            _setQtyForItem(
-                                                                item, qty + 1),
-                                                        onDecrement: () =>
-                                                            _setQtyForItem(
-                                                                item, qty - 1),
-                                                      );
-                                                    },
-                                                  )),
+                                            : (_showMenuList
+                                                ? _buildMenuList(
+                                                    filteredMenuItems)
+                                                : _selectedCategory == 'All'
+                                                    ? _buildMenuByCategory(
+                                                        items:
+                                                            filteredMenuItems,
+                                                        crossAxisCount:
+                                                            crossAxisCount,
+                                                        childAspectRatio:
+                                                            childAspectRatio,
+                                                      )
+                                                    : GridView.builder(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .all(12),
+                                                        gridDelegate:
+                                                            SliverGridDelegateWithFixedCrossAxisCount(
+                                                          crossAxisCount:
+                                                              crossAxisCount,
+                                                          childAspectRatio:
+                                                              childAspectRatio,
+                                                          crossAxisSpacing: 12,
+                                                          mainAxisSpacing: 12,
+                                                        ),
+                                                        itemCount:
+                                                            filteredMenuItems
+                                                                .length,
+                                                        itemBuilder:
+                                                            (context, index) {
+                                                          final item =
+                                                              filteredMenuItems[
+                                                                  index];
+                                                          final id =
+                                                              (item['id'] ?? '')
+                                                                  .toString()
+                                                                  .trim();
+                                                          final qty = id.isEmpty
+                                                              ? 0
+                                                              : _qtyInCart(id);
+                                                          return _MenuItemCard(
+                                                            item: item,
+                                                            quantityInCart: qty,
+                                                            onIncrement: () =>
+                                                                _setQtyForItem(
+                                                                    item,
+                                                                    qty + 1),
+                                                            onDecrement: () =>
+                                                                _setQtyForItem(
+                                                                    item,
+                                                                    qty - 1),
+                                                          );
+                                                        },
+                                                      )),
                                       ),
                                     ],
                                   ),

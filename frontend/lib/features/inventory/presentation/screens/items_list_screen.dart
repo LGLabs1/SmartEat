@@ -47,6 +47,11 @@ class _ItemsListScreenState extends State<ItemsListScreen> {
       'Grains',
       'Spices',
       'Beverages',
+      'Condiments',
+      'Seasonings',
+      'Noodles & Pasta',
+      'Cooking Essentials',
+      'Fruits',
       'Other',
     ];
     final seen = <String>{};

@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kDebugMode, TargetPlatform;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/insight.dart';
@@ -574,15 +575,23 @@ class AIAssistantProvider extends ChangeNotifier {
   /// full report history in the History tab (index 2) when [showHistory].
   void openSageBriefingPanel({bool showHistory = false}) {
     dismissSageBriefing();
-    setPanelExpanded(true);
+    _openPanelOrFullScreen();
     setActiveSageTab(showHistory ? 2 : 1);
   }
 
   /// Opens the chat tab (index 0) so the user can talk to Sage.
   void openSageChat() {
     dismissSageBriefing();
-    setPanelExpanded(true);
+    _openPanelOrFullScreen();
     setActiveSageTab(0);
+  }
+
+  void _openPanelOrFullScreen() {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      setFullScreen(true);
+    } else {
+      setPanelExpanded(true);
+    }
   }
 
   Future<void> _loadBriefingHistory() async {

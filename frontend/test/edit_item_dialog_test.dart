@@ -36,4 +36,31 @@ void main() {
     );
     expect(stockField.enabled, isFalse);
   });
+
+  testWidgets('inventory form omits menu and replenishment settings',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AddItemDialog(),
+        ),
+      ),
+    );
+
+    expect(find.text('SKU / Barcode'), findsNothing);
+    expect(find.text('Reorder Point'), findsNothing);
+    expect(find.text('Lead Time (days)'), findsNothing);
+    expect(find.text('Selling Price'), findsNothing);
+    expect(find.text('Consumption Mode *'), findsNothing);
+    expect(find.text('Supplier'), findsNothing);
+
+    await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Condiments'), findsOneWidget);
+    expect(find.text('Seasonings'), findsOneWidget);
+    expect(find.text('Noodles & Pasta'), findsOneWidget);
+    expect(find.text('Cooking Essentials'), findsOneWidget);
+    expect(find.text('Fruits'), findsOneWidget);
+  });
 }

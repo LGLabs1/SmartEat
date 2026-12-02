@@ -8,7 +8,8 @@ class FloatingAIAssistantButton extends StatefulWidget {
   const FloatingAIAssistantButton({super.key});
 
   @override
-  State<FloatingAIAssistantButton> createState() => _FloatingAIAssistantButtonState();
+  State<FloatingAIAssistantButton> createState() =>
+      _FloatingAIAssistantButtonState();
 }
 
 class _FloatingAIAssistantButtonState extends State<FloatingAIAssistantButton>
@@ -41,12 +42,19 @@ class _FloatingAIAssistantButtonState extends State<FloatingAIAssistantButton>
     final hasBadge = provider.hasNewImportantInsight;
 
     return GestureDetector(
-      onTap: provider.togglePanel,
+      onTap: () {
+        if (Theme.of(context).platform == TargetPlatform.android) {
+          provider.setFullScreen(true);
+        } else {
+          provider.togglePanel();
+        }
+      },
       onLongPress: () {
         // Show quick status popup built from provider state
-        final content = provider.popupContent ?? (provider.activeInsights.isNotEmpty
-            ? provider.activeInsights.first.message
-            : 'No alerts');
+        final content = provider.popupContent ??
+            (provider.activeInsights.isNotEmpty
+                ? provider.activeInsights.first.message
+                : 'No alerts');
         provider.displayPopup(content);
       },
       onPanUpdate: (details) {

@@ -23,12 +23,9 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
 
   List<Map<String, dynamic>> _ingredients = [];
   List<Map<String, dynamic>> _inventoryItems = [];
-  List<Map<String, dynamic>> _menuItems = [];
-  List<String> _selectedMenuItemIds = [];
   bool _isLoading = false;
   bool _hasLoaded = false;
   bool _isSaving = false;
-  String _menuSearch = '';
 
   @override
   void initState() {
@@ -45,10 +42,6 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
       }
-      final linked = normalized['linkedMenuItemIds'];
-      if (linked is List) {
-        _selectedMenuItemIds = linked.map((e) => e.toString()).toList();
-      }
     }
     _loadData();
   }
@@ -64,11 +57,9 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     setState(() => _isLoading = true);
     try {
       final inventory = await FirebaseService.getInventoryItems();
-      final menu = await FirebaseService.getMenuItems();
       if (!mounted) return;
       setState(() {
         _inventoryItems = List<Map<String, dynamic>>.from(inventory);
-        _menuItems = List<Map<String, dynamic>>.from(menu);
         _isLoading = false;
         _hasLoaded = true;
       });
@@ -273,25 +264,16 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
       'costPerServing': cost,
       'costingMethod': 'recipe',
       'costSource': 'recipe_calculated',
-      'linkedMenuItemIds': _selectedMenuItemIds,
     };
     try {
-      String recipeId;
       if (widget.recipe != null && widget.recipe!['id'] != null) {
-        recipeId = widget.recipe!['id'].toString();
-        await FirebaseService.updateRecipe(recipeId, recipeData);
+        await FirebaseService.updateRecipe(
+          widget.recipe!['id'].toString(),
+          recipeData,
+        );
       } else {
-        final created = await FirebaseService.createRecipe(recipeData);
-        recipeId = created['id'].toString();
+        await FirebaseService.createRecipe(recipeData);
       }
-      await FirebaseService.linkRecipeToMenuItems(
-        recipeId: recipeId,
-        menuItemIds: _selectedMenuItemIds,
-        recipeCostData: {
-          'batchCost': cost,
-          'costPerServing': cost,
-        },
-      );
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Recipe saved')));
@@ -474,10 +456,9 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                                       ),
                               ),
                               const SizedBox(height: 14),
-                              _buildLinkCard(scheme),
                             ];
                             final side = [
-                              _buildCostCard(scheme),
+                              _buildCostCard(),
                               const SizedBox(height: 14),
                               _sectionCard(
                                 title: 'Inventory & menu',
@@ -568,7 +549,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     );
   }
 
-  Widget _buildCostCard(ColorScheme scheme) {
+  Widget _buildCostCard() {
     return _sectionCard(
       title: 'Costing',
       icon: Icons.calculate_outlined,
@@ -594,110 +575,6 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
             icon: Icons.format_list_numbered,
           ),
           const SizedBox(height: 8),
-          _CostTile(
-            label: 'Linked menu',
-            value: '${_selectedMenuItemIds.length}',
-            color: AppTheme.sageBlue,
-            icon: Icons.restaurant_menu_outlined,
-          ),
-          if (_selectedMenuItemIds.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Saving syncs per-serving costing to ${_selectedMenuItemIds.length} linked menu item${_selectedMenuItemIds.length == 1 ? '' : 's'}.',
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLinkCard(ColorScheme scheme) {
-    final q = _menuSearch.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _menuItems
-        : _menuItems.where((m) {
-            final name = (m['name'] ?? '').toString().toLowerCase();
-            return name.contains(q);
-          }).toList();
-    return _sectionCard(
-      title: 'Link to menu items',
-      icon: Icons.restaurant_menu_outlined,
-      trailing: _selectedMenuItemIds.isNotEmpty
-          ? Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppTheme.sageBlue.withValues(alpha: .14),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '${_selectedMenuItemIds.length} selected',
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppTheme.sageCyan,
-                ),
-              ),
-            )
-          : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextField(
-            onChanged: (v) => setState(() => _menuSearch = v),
-            decoration: const InputDecoration(
-              hintText: 'Search menu items...',
-              prefixIcon: Icon(Icons.search),
-              isDense: true,
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (_menuItems.isEmpty)
-            Text('No menu items found.',
-                style: TextStyle(color: scheme.onSurfaceVariant))
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: filtered.map((menuItem) {
-                final id = (menuItem['id'] ?? '').toString();
-                if (id.isEmpty) return const SizedBox.shrink();
-                final selected = _selectedMenuItemIds.contains(id);
-                final price = (menuItem['price'] as num?)?.toDouble();
-                final name = (menuItem['name'] ?? '').toString();
-                final hasDirectLink =
-                    (menuItem['inventoryItemId'] ?? '').toString().isNotEmpty;
-                return FilterChip(
-                  label: Text(price != null
-                      ? '$name  ·  ₱${price.toStringAsFixed(0)}'
-                      : name),
-                  selected: selected,
-                  showCheckmark: true,
-                  avatar: hasDirectLink && !selected
-                      ? const Icon(Icons.inventory_2_outlined, size: 15)
-                      : null,
-                  onSelected: (val) {
-                    setState(() {
-                      if (val) {
-                        if (!_selectedMenuItemIds.contains(id)) {
-                          _selectedMenuItemIds.add(id);
-                        }
-                      } else {
-                        _selectedMenuItemIds.remove(id);
-                      }
-                    });
-                  },
-                );
-              }).toList(),
-            ),
-          if (filtered.any(
-              (m) => (m['inventoryItemId'] ?? '').toString().isNotEmpty)) ...[
-            const SizedBox(height: 10),
-            Text(
-              'Selecting a directly linked menu item replaces its inventory link with this recipe.',
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-          ],
         ],
       ),
     );

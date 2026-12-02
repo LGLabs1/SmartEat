@@ -217,9 +217,13 @@ class AIAssistantShell extends StatelessWidget {
 
   final Widget child;
 
-  void _openFromPopup(AIAssistantProvider assistant) {
+  void _openFromPopup(AIAssistantProvider assistant, BuildContext context) {
     assistant.dismissPopup();
-    assistant.setPanelExpanded(true);
+    if (Theme.of(context).platform == TargetPlatform.android) {
+      assistant.setFullScreen(true);
+    } else {
+      assistant.setPanelExpanded(true);
+    }
     if (assistant.activeInsights.isNotEmpty) {
       assistant.setActivePage(assistant.activeInsights.first.page);
     }
@@ -237,7 +241,9 @@ class AIAssistantShell extends StatelessWidget {
             if (assistant.staffDashboardActive) {
               return const SizedBox.shrink();
             }
-            final panelOpen = assistant.isExpanded && !assistant.isFullScreen;
+            final panelOpen = assistant.isExpanded &&
+                !assistant.isFullScreen &&
+                Theme.of(context).platform != TargetPlatform.android;
             final popupContent = assistant.popupContent;
             final showPopup = !assistant.isFullScreen &&
                 !panelOpen &&
@@ -257,7 +263,7 @@ class AIAssistantShell extends StatelessWidget {
                     child: SagePopupBubble(
                       anchor: assistant.sageAnchorRect!,
                       message: popupContent,
-                      onOpen: () => _openFromPopup(assistant),
+                      onOpen: () => _openFromPopup(assistant, context),
                       onDismiss: assistant.dismissPopup,
                     ),
                   ),

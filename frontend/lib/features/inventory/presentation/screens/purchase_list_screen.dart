@@ -555,7 +555,12 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
       'Dairy',
       'Grains',
       'Spices',
-      'Beverages'
+      'Beverages',
+      'Condiments',
+      'Seasonings',
+      'Noodles & Pasta',
+      'Cooking Essentials',
+      'Fruits'
     ];
     final present = all
         .map((e) => e.category.trim())

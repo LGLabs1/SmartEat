@@ -28,25 +28,19 @@ class AddItemDialog extends StatefulWidget {
 class _AddItemDialogState extends State<AddItemDialog> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
-  final _skuController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _categoryController = TextEditingController();
   final _currentStockController = TextEditingController();
   final _minStockController = TextEditingController();
-  final _reorderPointController = TextEditingController();
   final _maxStockController = TextEditingController();
   final _safetyStockController = TextEditingController();
-  final _leadTimeController = TextEditingController();
   final _unitController = TextEditingController();
   final _unitCostController = TextEditingController();
-  final _sellingPriceController = TextEditingController();
-  final _supplierController = TextEditingController();
   final _notesController = TextEditingController();
   bool _isLoading = false;
 
   String? _selectedCategory;
   String? _selectedUnit;
-  String _consumptionMode = 'direct';
 
   final List<String> _categories = const [
     'Vegetables',
@@ -55,6 +49,11 @@ class _AddItemDialogState extends State<AddItemDialog> {
     'Grains',
     'Spices',
     'Beverages',
+    'Condiments',
+    'Seasonings',
+    'Noodles & Pasta',
+    'Cooking Essentials',
+    'Fruits',
   ];
 
   final List<String> _units = const [
@@ -98,51 +97,35 @@ class _AddItemDialogState extends State<AddItemDialog> {
         ? (item?.unit ?? _units.first).trim()
         : _units.first;
     _unitController.text = _selectedUnit!;
-    _sellingPriceController.text = '0';
     _currentStockController.text = '0';
     _minStockController.text = '0';
-    _reorderPointController.text = '0';
     _maxStockController.text = '0';
     _safetyStockController.text = '0';
-    _leadTimeController.text = '0';
 
     if (item != null) {
       _nameController.text = item.name;
-      _skuController.text = item.sku ?? '';
       _descriptionController.text = item.description ?? '';
       _currentStockController.text = item.currentStock.toStringAsFixed(2);
       _minStockController.text = item.minStock.toStringAsFixed(2);
-      _reorderPointController.text = item.reorderPoint.toStringAsFixed(2);
       _maxStockController.text = item.maxStock.toStringAsFixed(2);
       _safetyStockController.text = item.safetyStock.toStringAsFixed(2);
-      _leadTimeController.text = item.leadTimeDays.toString();
       _unitController.text = item.unit;
       _unitCostController.text = item.unitCost.toStringAsFixed(2);
-      _sellingPriceController.text = item.sellingPrice.toStringAsFixed(2);
-      _supplierController.text = item.supplier;
       _notesController.text = item.notes ?? '';
-      _consumptionMode = item.consumptionMode == ConsumptionMode.direct
-          ? 'direct'
-          : 'recipe_pending';
     }
   }
 
   @override
   void dispose() {
     _nameController.dispose();
-    _skuController.dispose();
     _descriptionController.dispose();
     _categoryController.dispose();
     _currentStockController.dispose();
     _minStockController.dispose();
-    _reorderPointController.dispose();
     _maxStockController.dispose();
     _safetyStockController.dispose();
-    _leadTimeController.dispose();
     _unitController.dispose();
     _unitCostController.dispose();
-    _sellingPriceController.dispose();
-    _supplierController.dispose();
     _notesController.dispose();
     super.dispose();
   }
@@ -153,21 +136,13 @@ class _AddItemDialogState extends State<AddItemDialog> {
 
     try {
       final extra = <String, dynamic>{
-        'reorderPoint': _reorderPointController.text.isEmpty
-            ? double.parse(_minStockController.text)
-            : double.parse(_reorderPointController.text),
         'maxStock': _maxStockController.text.isEmpty
             ? 0.0
             : double.parse(_maxStockController.text),
         'safetyStock': _safetyStockController.text.isEmpty
             ? 0.0
             : double.parse(_safetyStockController.text),
-        'leadTimeDays': int.tryParse(_leadTimeController.text) ?? 0,
-        'consumptionMode': _consumptionMode,
       };
-      if (_skuController.text.trim().isNotEmpty) {
-        extra['sku'] = _skuController.text.trim();
-      }
       if (_descriptionController.text.trim().isNotEmpty) {
         extra['description'] = _descriptionController.text.trim();
       }
@@ -184,15 +159,10 @@ class _AddItemDialogState extends State<AddItemDialog> {
           : _unitController.text.trim();
       final minStock = double.parse(_minStockController.text);
       final unitCost = double.parse(_unitCostController.text);
-      final sellingPrice = _sellingPriceController.text.isEmpty
-          ? 0.0
-          : double.parse(_sellingPriceController.text);
-      final supplier = _supplierController.text.trim();
 
       late final Map<String, dynamic> response;
       if (isEdit) {
         extra['unit'] = unit;
-        extra['sku'] = _skuController.text.trim();
         extra['description'] = _descriptionController.text.trim();
         extra['notes'] = _notesController.text.trim();
         if (widget.initialItem?.purchaseUnit != null) {
@@ -210,8 +180,6 @@ class _AddItemDialogState extends State<AddItemDialog> {
           category: category,
           minStock: minStock,
           unitCost: unitCost,
-          sellingPrice: sellingPrice,
-          supplier: supplier,
           extra: extra,
         );
       } else {
@@ -222,8 +190,6 @@ class _AddItemDialogState extends State<AddItemDialog> {
           minStock: minStock,
           unit: unit,
           unitCost: unitCost,
-          sellingPrice: sellingPrice,
-          supplier: supplier,
           extra: extra,
         );
       }
@@ -415,15 +381,6 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                             : null,
                                   ),
                                 ),
-                                SizedBox(
-                                  width: half,
-                                  child: TextFormField(
-                                    controller: _skuController,
-                                    decoration: _dec('SKU / Barcode',
-                                        helper: 'Optional'),
-                                    textInputAction: TextInputAction.next,
-                                  ),
-                                ),
                               ],
                             ),
                             const SizedBox(height: 16),
@@ -528,22 +485,6 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                 SizedBox(
                                   width: half,
                                   child: TextFormField(
-                                    controller: _reorderPointController,
-                                    decoration: _dec('Reorder Point',
-                                        helper:
-                                            'Reorder when stock reaches this'),
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true),
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.allow(
-                                          RegExp(r'^\d*\.?\d*'))
-                                    ],
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: half,
-                                  child: TextFormField(
                                     controller: _maxStockController,
                                     decoration: _dec('Max Stock',
                                         helper: 'Used for restock suggestions'),
@@ -571,23 +512,11 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                     ],
                                   ),
                                 ),
-                                SizedBox(
-                                  width: half,
-                                  child: TextFormField(
-                                    controller: _leadTimeController,
-                                    decoration: _dec('Lead Time (days)',
-                                        helper: 'Supplier delivery time'),
-                                    keyboardType: TextInputType.number,
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.digitsOnly
-                                    ],
-                                  ),
-                                ),
                               ],
                             ),
                             const SizedBox(height: 24),
                             _sectionTitle(
-                                context, Icons.payments_outlined, 'Pricing'),
+                                context, Icons.payments_outlined, 'Unit Cost'),
                             Wrap(
                               spacing: 16,
                               runSpacing: 16,
@@ -615,66 +544,6 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                         return 'Enter valid cost';
                                       return null;
                                     },
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: half,
-                                  child: TextFormField(
-                                    controller: _sellingPriceController,
-                                    decoration: _dec('Selling Price',
-                                        prefix: '₱ ', helper: 'Optional'),
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true),
-                                    inputFormatters: [
-                                      FilteringTextInputFormatter.allow(
-                                          RegExp(r'^\d*\.?\d*'))
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 24),
-                            _sectionTitle(
-                                context,
-                                Icons.settings_suggest_outlined,
-                                'Inventory Settings'),
-                            Wrap(
-                              spacing: 16,
-                              runSpacing: 16,
-                              children: [
-                                SizedBox(
-                                  width: half,
-                                  child: DropdownButtonFormField<String>(
-                                    value: _consumptionMode,
-                                    decoration: _dec('Consumption Mode *'),
-                                    isExpanded: true,
-                                    items: const [
-                                      DropdownMenuItem(
-                                        value: 'direct',
-                                        child: Text(
-                                            'Direct - decrement stock on sales'),
-                                      ),
-                                      DropdownMenuItem(
-                                        value: 'recipe_pending',
-                                        child: Text(
-                                            'Recipe ingredient - awaiting dish mapping'),
-                                      ),
-                                    ],
-                                    onChanged: (value) {
-                                      if (value != null)
-                                        setState(
-                                            () => _consumptionMode = value);
-                                    },
-                                  ),
-                                ),
-                                SizedBox(
-                                  width: half,
-                                  child: TextFormField(
-                                    controller: _supplierController,
-                                    decoration:
-                                        _dec('Supplier', helper: 'Optional'),
-                                    textInputAction: TextInputAction.next,
                                   ),
                                 ),
                               ],
