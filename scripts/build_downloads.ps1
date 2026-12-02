@@ -153,10 +153,12 @@ function Set-DownloadUrls {
     $assetVersion = $Version.Display
     $baseUrl = "https://github.com/$Slug/releases/download/$($Version.Tag)"
     $androidUrl = "$baseUrl/smarteat-android-$assetVersion.apk"
-    $windowsUrl = "$baseUrl/smarteat-windows-$assetVersion.zip"
     $script:DownloadUrls = @{
         AndroidApk = $androidUrl
-        WindowsZip = $windowsUrl
+    }
+    if (-not $SkipWindows) {
+        $script:DownloadUrls.WindowsZip =
+            "$baseUrl/smarteat-windows-$assetVersion.zip"
     }
 
     for ($index = 0; $index -lt $lines.Count; $index++) {
@@ -167,10 +169,11 @@ function Set-DownloadUrls {
                 $index++
             }
         }
-        elseif ($lines[$index] -match '^\s*static const String windowsZip\s*=') {
+        elseif (-not $SkipWindows -and
+            $lines[$index] -match '^\s*static const String windowsZip\s*=') {
             $lines[$index] = '  static const String windowsZip ='
             if ($index + 1 -lt $lines.Count) {
-                $lines[$index + 1] = "      '$windowsUrl';"
+                $lines[$index + 1] = "      '$($script:DownloadUrls.WindowsZip)';"
                 $index++
             }
         }
@@ -200,7 +203,9 @@ function Test-DownloadUrls {
 
     $urls = @()
     if (Test-Path -LiteralPath $apkPath) { $urls += $script:DownloadUrls.AndroidApk }
-    if (Test-Path -LiteralPath $zipPath) { $urls += $script:DownloadUrls.WindowsZip }
+    if (-not $SkipWindows -and (Test-Path -LiteralPath $zipPath)) {
+        $urls += $script:DownloadUrls.WindowsZip
+    }
     if ($urls.Count -eq 0) { return }
 
     foreach ($url in $urls) {
@@ -258,7 +263,7 @@ function Publish-GitHubRelease {
             tag_name         = $releaseTag
             target_commitish = 'main'
             name             = "SmartEat $releaseTag"
-            body             = 'Installable SmartEat builds for Android and Windows.'
+            body             = 'Installable SmartEat application builds.'
             draft            = $false
             prerelease       = $false
         } | ConvertTo-Json
@@ -279,7 +284,7 @@ function Publish-GitHubRelease {
             Type   = 'application/vnd.android.package-archive'
         }
     }
-    if (Test-Path -LiteralPath $zipPath) {
+    if (-not $SkipWindows -and (Test-Path -LiteralPath $zipPath)) {
         $assets += @{
             Name   = "smarteat-windows-$assetVersion.zip"
             Source = 'smarteat-windows.zip'
