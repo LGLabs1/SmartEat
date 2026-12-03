@@ -59,6 +59,40 @@ void main() {
         const Duration(hours: 3, minutes: 30),
       );
     });
+
+    test('completed shift detection excludes open shifts and supports legacy',
+        () {
+      expect(
+        attendanceIsCompletedShift({
+          'timeIn': '2026-01-05T08:00:00',
+          'timeOut': '2026-01-05T17:00:00',
+          'workUnit': 1,
+        }),
+        isTrue,
+      );
+      expect(
+        attendanceIsCompletedShift({
+          'timeIn': '2026-01-05T08:00:00',
+          'workUnit': 1,
+        }),
+        isFalse,
+      );
+      expect(
+        attendanceIsCompletedShift({'status': attendanceShort}),
+        isTrue,
+      );
+      expect(
+        attendanceIsCompletedShift({'status': attendanceAbsent}),
+        isFalse,
+      );
+      expect(
+        attendanceIsCompletedShift({
+          'status': attendancePresent,
+          'needsReview': true,
+        }),
+        isFalse,
+      );
+    });
   });
 
   group('lateness', () {

@@ -111,7 +111,11 @@ class _PayoutHistory extends StatelessWidget {
             <QueryDocumentSnapshot<Map<String, dynamic>>>[];
         final payouts = docs
             .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
-            .toList()
+            .where((payout) {
+          final type =
+              (payout['type'] ?? 'weekly').toString().trim().toLowerCase();
+          return type != 'advance';
+        }).toList()
           ..sort(_comparePayouts);
         final summary = staffPayoutSummary(payouts);
 
@@ -143,47 +147,18 @@ class _PayoutHistory extends StatelessWidget {
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({required this.summary});
 
-  final ({double paid, double advances, int count}) summary;
+  final ({double paid, int count}) summary;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
     return SectionCard(
       title: 'Payout summary',
       icon: Icons.account_balance_wallet_outlined,
       badge: '${summary.count} ${summary.count == 1 ? 'record' : 'records'}',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _SummaryTile(
-                  label: 'Weekly payouts',
-                  value: _money(summary.paid),
-                  color: AppTheme.sageSuccess,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _SummaryTile(
-                  label: 'Advances',
-                  value: _money(summary.advances),
-                  color: AppTheme.warning,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Text(
-            'Advances are deducted from weekly pay',
-            style: TextStyle(
-              fontSize: 12,
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
+      child: _SummaryTile(
+        label: 'Weekly payouts',
+        value: _money(summary.paid),
+        color: AppTheme.sageSuccess,
       ),
     );
   }
@@ -245,8 +220,6 @@ class _PayoutCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final type = (payout['type'] ?? 'weekly').toString().trim().toLowerCase();
-    final isAdvance = type == 'advance';
     final weekStart = (payout['weekStart'] ?? '').toString().trim();
     final amountRaw = payout['amount'];
     final amount = amountRaw is num ? amountRaw.toDouble() : 0.0;
@@ -254,24 +227,20 @@ class _PayoutCard extends StatelessWidget {
     final paidAt = _formatDate(payout['paidAt'] ?? payout['createdAt']);
 
     final details = <String>[
-      if (isAdvance) 'Advance' else 'Weekly payout',
+      'Weekly payout',
       if (paidBy.isNotEmpty) 'by $paidBy',
       if (paidAt.isNotEmpty) paidAt,
     ];
-    final accent = isAdvance ? AppTheme.warning : AppTheme.sageSuccess;
 
     return SageHoverCard(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(12),
-      accent: accent,
+      accent: AppTheme.sageSuccess,
       child: Row(
         children: [
-          CircleAvatar(
-            backgroundColor: accent,
-            child: Icon(
-              isAdvance ? Icons.trending_up : Icons.payments_outlined,
-              color: Colors.white,
-            ),
+          const CircleAvatar(
+            backgroundColor: AppTheme.sageSuccess,
+            child: Icon(Icons.payments_outlined, color: Colors.white),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -295,10 +264,10 @@ class _PayoutCard extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(
-            isAdvance ? '-${_money(amount)}' : _money(amount),
-            style: TextStyle(
+            _money(amount),
+            style: const TextStyle(
               fontWeight: FontWeight.w800,
-              color: accent,
+              color: AppTheme.sageSuccess,
             ),
           ),
         ],

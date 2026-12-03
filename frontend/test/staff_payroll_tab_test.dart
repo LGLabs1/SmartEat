@@ -30,6 +30,24 @@ void main() {
     expect(source, contains('SectionCard('));
     expect(source, contains('StaffService.myPayoutsStream'));
     expect(source, contains('staffPayoutSummary(payouts)'));
+    expect(source, isNot(contains('Advances')));
+    expect(source, isNot(contains("type == 'advance'")));
+  });
+
+  test('payroll tab only records weekly payouts', () {
+    final tab = _readSource('lib/features/staff/widgets/payroll_tab.dart');
+    final service = _readSource('lib/features/staff/data/staff_service.dart');
+    final management = _readSource('lib/screens/staff_management_screen.dart');
+
+    expect(tab, isNot(contains('Advance')));
+    expect(tab, isNot(contains('computeNetPay')));
+    expect(tab, contains("if (type == 'advance') continue;"));
+    expect(tab, contains('constraints.maxWidth < 520'));
+    expect(tab, contains('attendanceIsCompletedShift(a)'));
+    expect(tab, contains(r'payroll-completed-shifts-$uid'));
+    expect(service, contains("'type': 'weekly'"));
+    expect(service, isNot(contains("type == 'weekly'")));
+    expect(management, isNot(contains('Record advance')));
   });
 
   test('dashboard mounts payroll as the fourth staff tab', () {

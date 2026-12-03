@@ -98,13 +98,20 @@ class StaffPaymentHistoryDialog extends StatelessWidget {
                           );
                         }
 
-                        final payouts = snapshot.data?.docs
-                                .map((doc) => <String, dynamic>{
-                                      'id': doc.id,
-                                      ...doc.data(),
-                                    })
-                                .toList() ??
-                            <Map<String, dynamic>>[];
+                        final payouts = (snapshot.data?.docs
+                                    .map((doc) => <String, dynamic>{
+                                          'id': doc.id,
+                                          ...doc.data(),
+                                        })
+                                    .toList() ??
+                                <Map<String, dynamic>>[])
+                            .where((payout) {
+                          final type = (payout['type'] ?? 'weekly')
+                              .toString()
+                              .trim()
+                              .toLowerCase();
+                          return type != 'advance';
+                        }).toList();
                         payouts.sort(_comparePayouts);
                         final summary = staffPayoutSummary(payouts);
 
@@ -162,7 +169,7 @@ class StaffPaymentHistoryDialog extends StatelessWidget {
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({required this.summary, required this.fmt});
 
-  final ({double paid, double advances, int count}) summary;
+  final ({double paid, int count}) summary;
   final FinanceFormat fmt;
 
   @override
@@ -190,26 +197,14 @@ class _SummaryCard extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 16),
-          Row(children: [
-            Expanded(
-              child: _SummaryTile(
-                label: 'Weekly payouts',
-                value: fmt.money(summary.paid),
-                color: AppTheme.sageSuccess,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _SummaryTile(
-                label: 'Advances',
-                value: fmt.money(summary.advances),
-                color: AppTheme.warning,
-              ),
-            ),
-          ]),
+          _SummaryTile(
+            label: 'Weekly payouts',
+            value: fmt.money(summary.paid),
+            color: AppTheme.sageSuccess,
+          ),
           const SizedBox(height: 12),
           Text(
-            '${summary.count} ${summary.count == 1 ? 'record' : 'records'} · advances are deducted from weekly pay',
+            '${summary.count} ${summary.count == 1 ? 'record' : 'records'}',
             style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
           ),
         ]),
@@ -272,15 +267,12 @@ class _PayoutRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isAdvance =
-        (payout['type'] ?? 'weekly').toString().trim().toLowerCase() ==
-            'advance';
     final weekStart = (payout['weekStart'] ?? '').toString().trim();
     final amount = (payout['amount'] as num?)?.toDouble() ?? 0.0;
     final paidBy = (payout['paidByName'] ?? '').toString().trim();
     final paidAt = _formatDate(payout['paidAt'] ?? payout['createdAt']);
     final details = <String>[
-      if (isAdvance) 'Advance' else 'Weekly payout',
+      'Weekly payout',
       if (paidBy.isNotEmpty) 'by $paidBy',
       if (paidAt.isNotEmpty) paidAt,
     ];
@@ -293,12 +285,9 @@ class _PayoutRow extends StatelessWidget {
         side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
       ),
       child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: isAdvance ? AppTheme.warning : AppTheme.sageSuccess,
-          child: Icon(
-            isAdvance ? Icons.trending_up : Icons.payments_outlined,
-            color: Colors.white,
-          ),
+        leading: const CircleAvatar(
+          backgroundColor: AppTheme.sageSuccess,
+          child: Icon(Icons.payments_outlined, color: Colors.white),
         ),
         title: Text(
           weekStart.isEmpty ? 'Unknown week' : 'Week of $weekStart',
@@ -306,10 +295,10 @@ class _PayoutRow extends StatelessWidget {
         ),
         subtitle: Text(details.join(' · ')),
         trailing: Text(
-          isAdvance ? '-${fmt.money(amount)}' : fmt.money(amount),
-          style: TextStyle(
+          fmt.money(amount),
+          style: const TextStyle(
             fontWeight: FontWeight.w800,
-            color: isAdvance ? AppTheme.warning : AppTheme.sageSuccess,
+            color: AppTheme.sageSuccess,
           ),
         ),
       ),

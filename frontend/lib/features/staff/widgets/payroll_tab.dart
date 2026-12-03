@@ -16,7 +16,6 @@ class _PayrollTab extends StatefulWidget {
     String uid,
     String userLabel,
     double amount,
-    String type,
   ) onRecordPayout;
   final Future<void> Function(
     String uid,
@@ -184,11 +183,17 @@ class _PayrollTabState extends State<_PayrollTab> {
           builder: (context, attSnap) {
             final fullDaysByUid = <String, int>{};
             final halfDaysByUid = <String, int>{};
+            final completedShiftsByUid = <String, int>{};
             if (attSnap.hasData) {
               for (final d in attSnap.data!.docs) {
                 final a = d.data();
                 final uid = (a['uid'] ?? '').toString().trim();
                 if (uid.isEmpty) continue;
+
+                if (attendanceIsCompletedShift(a)) {
+                  completedShiftsByUid[uid] =
+                      (completedShiftsByUid[uid] ?? 0) + 1;
+                }
 
                 final unit = attendancePayrollWorkUnit(a);
                 if (unit >= 1.0) {
@@ -211,20 +216,17 @@ class _PayrollTabState extends State<_PayrollTab> {
                   );
                 }
                 final paidWeeklyByUid = <String, double>{};
-                final advancesByUid = <String, double>{};
                 if (paySnap.hasData) {
                   for (final d in paySnap.data!.docs) {
                     final p = d.data();
                     final uid = (p['uid'] ?? '').toString().trim();
                     if (uid.isEmpty) continue;
+                    final type =
+                        (p['type'] ?? 'weekly').toString().trim().toLowerCase();
+                    if (type == 'advance') continue;
                     final raw = p['amount'];
                     final amount = raw is num ? raw.toDouble() : 0.0;
-                    final type = (p['type'] ?? 'weekly').toString().trim();
-                    if (type == 'advance') {
-                      advancesByUid[uid] = (advancesByUid[uid] ?? 0) + amount;
-                    } else {
-                      paidWeeklyByUid[uid] = amount;
-                    }
+                    paidWeeklyByUid[uid] = amount;
                   }
                 }
 
@@ -241,6 +243,7 @@ class _PayrollTabState extends State<_PayrollTab> {
                   final label = _displayName(userData, uid);
                   final fullDays = fullDaysByUid[uid] ?? 0;
                   final halfDays = halfDaysByUid[uid] ?? 0;
+                  final completedShifts = completedShiftsByUid[uid] ?? 0;
                   final rate = rateByUid[uid] ?? 0.0;
                   final halfDayRate = effectiveHalfDayRate(
                     dailyRate: rate,
@@ -254,8 +257,6 @@ class _PayrollTabState extends State<_PayrollTab> {
                     halfDays: halfDays,
                   );
                   grandTotal += gross;
-                  final advances = advancesByUid[uid] ?? 0.0;
-                  final net = computeNetPay(gross: gross, advances: advances);
                   final paidAmount = paidWeeklyByUid[uid];
                   final isPaid = paidAmount != null;
                   return {
@@ -263,11 +264,10 @@ class _PayrollTabState extends State<_PayrollTab> {
                     'label': label,
                     'fullDays': fullDays,
                     'halfDays': halfDays,
+                    'completedShifts': completedShifts,
                     'rate': rate,
                     'halfDayRate': halfDayRate,
                     'gross': gross,
-                    'advances': advances,
-                    'net': net,
                     'isPaid': isPaid,
                   };
                 }).toList();
@@ -314,11 +314,10 @@ class _PayrollTabState extends State<_PayrollTab> {
                       final label = r['label'] as String;
                       final fullDays = r['fullDays'] as int;
                       final halfDays = r['halfDays'] as int;
+                      final completedShifts = r['completedShifts'] as int;
                       final rate = r['rate'] as double;
                       final halfDayRate = r['halfDayRate'] as double;
                       final gross = r['gross'] as double;
-                      final advances = r['advances'] as double;
-                      final net = r['net'] as double;
                       final isPaid = r['isPaid'] as bool;
 
                       return Card(
@@ -330,20 +329,12 @@ class _PayrollTabState extends State<_PayrollTab> {
                             color: Colors.white.withValues(alpha: 0.1),
                           ),
                         ),
-                        child: ListTile(
-                          title: Text(
-                            label,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: Text(
-                            'Full: $fullDays · Half: $halfDays @ ₱${halfDayRate.toStringAsFixed(2)}/half-day\n'
-                            'Gross: ${_fmtMoney(gross)} · Advances: ${_fmtMoney(advances)}',
-                          ),
-                          isThreeLine: true,
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final editRateAction = IconButton(
+                                key: Key('payroll-edit-rates-$uid'),
                                 icon: const Icon(Icons.edit_outlined, size: 18),
                                 tooltip: 'Edit pay rates',
                                 visualDensity: VisualDensity.compact,
@@ -354,80 +345,85 @@ class _PayrollTabState extends State<_PayrollTab> {
                                   rate,
                                   halfDayRate,
                                 ),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                _fmtMoney(net),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              FilledButton.tonal(
-                                onPressed: isPaid
-                                    ? null
-                                    : () async {
-                                        final amountController =
-                                            TextEditingController();
-                                        final saved = await showDialog<bool>(
-                                          context: context,
-                                          builder: (context) {
-                                            return AlertDialog(
-                                              title: Text(
-                                                  'Advance payout: $label'),
-                                              content: TextField(
-                                                controller: amountController,
-                                                keyboardType:
-                                                    TextInputType.number,
-                                                decoration:
-                                                    const InputDecoration(
-                                                  labelText: 'Amount (₱)',
-                                                ),
-                                              ),
-                                              actions: [
-                                                TextButton(
-                                                  onPressed: () =>
-                                                      Navigator.of(context)
-                                                          .pop(false),
-                                                  child: const Text('Cancel'),
-                                                ),
-                                                FilledButton(
-                                                  onPressed: () =>
-                                                      Navigator.of(context)
-                                                          .pop(true),
-                                                  child: const Text('Record'),
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        );
-                                        final amount =
-                                            _StaffManagementScreenState
-                                                ._asDouble(
-                                          amountController.text,
-                                          fallback: 0,
-                                        );
-                                        amountController.dispose();
-                                        if (saved != true) return;
-                                        if (amount <= 0) return;
-                                        await widget.onRecordPayout(
-                                          uid,
-                                          label,
-                                          amount,
-                                          'advance',
-                                        );
-                                      },
-                                child: const Text('Advance'),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton.tonal(
-                                onPressed: isPaid || net <= 0
+                              );
+                              final markPaidAction = FilledButton.tonal(
+                                key: Key('payroll-mark-paid-$uid'),
+                                onPressed: isPaid || gross <= 0
                                     ? null
                                     : () => widget.onRecordPayout(
-                                        uid, label, net, 'weekly'),
+                                        uid, label, gross),
                                 child: Text(isPaid ? 'Paid' : 'Mark paid'),
-                              ),
-                            ],
+                              );
+                              final details = Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '$completedShifts completed '
+                                    '${completedShifts == 1 ? 'shift' : 'shifts'}',
+                                    key: Key('payroll-completed-shifts-$uid'),
+                                    style: TextStyle(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.8),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Full: $fullDays · Half: $halfDays @ '
+                                    '₱${halfDayRate.toStringAsFixed(2)}/half-day',
+                                  ),
+                                  Text('Gross: ${_fmtMoney(gross)}'),
+                                ],
+                              );
+                              final name = Text(
+                                label,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              );
+
+                              if (constraints.maxWidth < 520) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(child: name),
+                                        editRateAction,
+                                      ],
+                                    ),
+                                    details,
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: markPaidAction,
+                                    ),
+                                  ],
+                                );
+                              }
+
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Expanded(child: name),
+                                            editRateAction,
+                                          ],
+                                        ),
+                                        details,
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  markPaidAction,
+                                ],
+                              );
+                            },
                           ),
                         ),
                       );

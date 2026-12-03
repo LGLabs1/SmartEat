@@ -58,6 +58,21 @@ bool attendanceHasCompleteTimes(Map<String, dynamic> record) {
       attendanceAsDateTime(record['timeOut']) != null;
 }
 
+bool attendanceIsCompletedShift(Map<String, dynamic> record) {
+  if (attendanceNeedsReview(record)) return false;
+
+  final timeIn = attendanceAsDateTime(record['timeIn']);
+  final timeOut = attendanceAsDateTime(record['timeOut']);
+  if (timeIn != null || timeOut != null) {
+    return timeIn != null && timeOut != null;
+  }
+
+  final status = attendanceRecordStatus(record);
+  return status == attendancePresent ||
+      status == attendanceHalfDay ||
+      status == attendanceShort;
+}
+
 bool attendanceNeedsReview(Map<String, dynamic> record) {
   if (attendanceHasCompleteTimes(record)) return false;
 

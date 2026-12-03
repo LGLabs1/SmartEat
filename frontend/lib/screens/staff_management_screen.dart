@@ -795,7 +795,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     required DateTime weekStart,
     required double amount,
     required String userLabel,
-    required String type,
     required String adminUid,
     required String adminName,
   }) async {
@@ -803,9 +802,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text(type == 'advance'
-              ? 'Record advance: $userLabel'
-              : 'Record payout: $userLabel'),
+          title: Text('Record payout: $userLabel'),
           content: Text(
             'Week of ${_fmtDate(weekStart)}\n\nAmount: ${_fmtMoney(amount)}',
           ),
@@ -816,8 +813,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child:
-                  Text(type == 'advance' ? 'Record advance' : 'Record as paid'),
+              child: const Text('Record as paid'),
             ),
           ],
         );
@@ -833,31 +829,24 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         uid: uid,
         weekStartKey: weekKey,
         amount: amount,
-        type: type,
         adminUid: adminUid,
         adminName: adminName,
       );
 
-      if (type == 'weekly') {
-        await ApiService.postPayrollPayoutExpense(
-          payoutId: payoutId,
-          weekStart: weekKey,
-          staffUid: uid,
-          staffName: userLabel,
-          amount: amount,
-          paidAt: DateTime.now(),
-          paidByName: adminName,
-        );
-      }
+      await ApiService.postPayrollPayoutExpense(
+        payoutId: payoutId,
+        weekStart: weekKey,
+        staffUid: uid,
+        staffName: userLabel,
+        amount: amount,
+        paidAt: DateTime.now(),
+        paidByName: adminName,
+      );
 
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            type == 'advance'
-                ? 'Advance recorded'
-                : 'Payout recorded and added to Finance expenses',
-          ),
+        const SnackBar(
+          content: Text('Payout recorded and added to Finance expenses'),
         ),
       );
     } catch (e) {
@@ -992,14 +981,13 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
               eateryId: eateryId,
               usersByUid: usersByUid,
               weekStart: _weekStart,
-              onRecordPayout: (uid, label, amount, type) => _recordPayout(
+              onRecordPayout: (uid, label, amount) => _recordPayout(
                 context,
                 eateryId: eateryId,
                 uid: uid,
                 weekStart: _weekStart,
                 amount: amount,
                 userLabel: label,
-                type: type,
                 adminUid: adminUid,
                 adminName: adminName,
               ),

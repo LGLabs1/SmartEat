@@ -351,13 +351,10 @@ class StaffService {
     required String uid,
     required String weekStartKey,
     required double amount,
-    required String type,
     required String adminUid,
     required String adminName,
   }) async {
-    final payoutId = type == 'weekly'
-        ? '${eateryId}_${uid}_$weekStartKey'
-        : '${eateryId}_${uid}_${weekStartKey}_advance_${DateTime.now().millisecondsSinceEpoch}';
+    final payoutId = '${eateryId}_${uid}_$weekStartKey';
 
     await _db
         .collection('eateries')
@@ -369,7 +366,7 @@ class StaffService {
       'uid': uid,
       'weekStart': weekStartKey,
       'amount': amount,
-      'type': type,
+      'type': 'weekly',
       'paidByUid': adminUid,
       'paidByName': adminName,
       'paidAt': FieldValue.serverTimestamp(),
