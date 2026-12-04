@@ -216,14 +216,29 @@ class _ProfileScreenState extends State<ProfileScreen>
       records = [];
     }
 
+    // When the selected month includes today, today's record is already in
+    // `records`; derive it instead of paying for a second single-doc read.
+    final now = DateTime.now();
+    final todayKey = attendanceYmd(now);
     Map<String, dynamic>? today;
-    try {
-      today = await FirebaseService.getTodayAttendance(
-        eateryId: eateryId,
-        uid: uid,
-      );
-    } catch (_) {
-      today = null;
+    final isCurrentMonth =
+        _selectedMonth.year == now.year && _selectedMonth.month == now.month;
+    if (isCurrentMonth) {
+      for (final record in records) {
+        if ((record['date'] ?? '').toString() == todayKey) {
+          today = record;
+          break;
+        }
+      }
+    } else {
+      try {
+        today = await FirebaseService.getTodayAttendance(
+          eateryId: eateryId,
+          uid: uid,
+        );
+      } catch (_) {
+        today = null;
+      }
     }
 
     Map<String, dynamic>? open;

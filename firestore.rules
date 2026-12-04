@@ -29,17 +29,45 @@ service cloud.firestore {
       return hasUserDoc() ? get(userDocPath()).data : null;
     }
 
+    function claimString(key) {
+      return isSignedIn() && key in request.auth.token
+        ? request.auth.token[key]
+        : null;
+    }
+
+    function claimEateryId() {
+      let tokenEateryId = claimString('eateryId');
+      return tokenEateryId is string && tokenEateryId.size() > 0
+        ? tokenEateryId
+        : (claimString('eatery_id') is string && claimString('eatery_id').size() > 0
+          ? claimString('eatery_id')
+          : (claimString('tenantId') is string && claimString('tenantId').size() > 0
+            ? claimString('tenantId')
+            : null));
+    }
+
+    function claimIsAdmin() {
+      return isSignedIn() && (
+        claimString('role') == 'admin'
+        || request.auth.token.isAdmin == true
+        || request.auth.token.isAdmin == 'true'
+        || request.auth.token.isAdmin == 1
+      );
+    }
+
     function userEateryId() {
-      return hasUserDoc() ? userDoc().eateryId : null;
+      return hasUserDoc() && userDoc().eateryId is string && userDoc().eateryId.size() > 0
+        ? userDoc().eateryId
+        : claimEateryId();
     }
 
     function isAdmin() {
-      return hasUserDoc() && (
+      return (hasUserDoc() && (
         userDoc().isAdmin == true
         || userDoc().isAdmin == 'true'
         || userDoc().isAdmin == 1
         || userDoc().role == 'admin'
-      );
+      )) || claimIsAdmin();
     }
 
     function isApprovedStaff() {
@@ -87,8 +115,13 @@ service cloud.firestore {
     }
 
     function isEateryImmutableUpdate(eateryId) {
-      return resource.data.eateryId == eateryId
-        && request.resource.data.eateryId == resource.data.eateryId;
+      let hasCurrentEateryId = 'eateryId' in resource.data;
+      let hasNextEateryId = 'eateryId' in request.resource.data;
+      return (!hasCurrentEateryId || resource.data.eateryId == eateryId)
+        && (!hasNextEateryId
+          || request.resource.data.eateryId == (
+            hasCurrentEateryId ? resource.data.eateryId : eateryId
+          ));
     }
 
     function isCreatedBySelfOnCreate(data) {
@@ -186,6 +219,12 @@ service cloud.firestore {
       return id.matches(eateryId + '_.*');
     }
 
+    function isPrivilegedNotificationUser() {
+      return isAdmin()
+        || (hasUserDoc()
+          && (userDoc().role == 'manager' || userDoc().role == 'owner'));
+    }
+
     function notificationRolesForUser() {
       return isAdmin()
         ? ['admin', 'manager', 'staff', 'all']
@@ -202,6 +241,10 @@ service cloud.firestore {
 
     function notificationVisibleToUser(notification) {
       return notification.eateryId == userEateryId()
+        && (
+          isPrivilegedNotificationUser()
+          || ('type' in notification && notification.type == 'order_created')
+        )
         && (
           (notification.targetUids is list
             && request.auth.uid in notification.targetUids)
@@ -449,7 +492,18 @@ service cloud.firestore {
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.eateryId == eateryId
         && isEateryJoinMetadata(request.resource.data);
-      allow update, delete: if false;
+      allow update: if isEateryAdmin(eateryId)
+        && isEateryImmutableUpdate(eateryId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'address', 'updatedAt'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && (!('address' in request.resource.data)
+          || (request.resource.data.address is string
+            && request.resource.data.address.size() <= 200))
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if false;
     }
 
     match /eateries/{eateryId}/menu/{docId} {
@@ -989,7 +1043,7 @@ service cloud.firestore {
         && request.resource.data.amount >= 0
         && request.resource.data.paidByUid == request.auth.uid
         && (!('type' in request.resource.data)
-          || request.resource.data.type in ['weekly', 'advance']);
+          || request.resource.data.type == 'weekly');
       allow update: if isAdmin()
         && eateryId == userEateryId()
         && resource.data.eateryId == eateryId

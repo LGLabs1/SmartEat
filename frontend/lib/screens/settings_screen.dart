@@ -4,7 +4,9 @@ import '../config/app_version.dart';
 import '../services/attendance_settings_service.dart';
 import '../services/bluetooth_printer_service.dart';
 import '../services/auth_provider.dart';
+import '../services/firebase_service.dart';
 import '../services/pos_settings_service.dart';
+import '../utils/staff_utils.dart';
 import '../theme.dart';
 import '../widgets/bluetooth_printer_sheet.dart';
 import '../widgets/sage_header_button.dart';
@@ -22,6 +24,10 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isLoading = true;
   bool _isAdmin = false;
+  bool _isSavingEateryName = false;
+  bool _isSavingEateryAddress = false;
+  Map<String, dynamic>? _eateryDetails;
+  String? _eateryDetailsError;
 
   // Business settings
   String _currencySymbol = '\u20B1';
@@ -96,12 +102,208 @@ class _SettingsScreenState extends State<SettingsScreen> {
         profile = await context.read<AuthProvider>().getCurrentUserProfile();
       }
       if (!mounted) return;
-      final role = (profile?['role'] ?? '').toString().toLowerCase();
+      final isAdmin = profile != null && isAdminUser(profile);
       setState(() {
-        _isAdmin = profile?['isAdmin'] == true || role == 'admin';
+        _isAdmin = isAdmin;
       });
+      if (_isAdmin) {
+        await _loadEateryDetails(profile);
+      } else {
+        setState(() {
+          _eateryDetails = null;
+          _eateryDetailsError = null;
+        });
+      }
     } catch (_) {
       // Settings remain usable for non-admin users.
+    }
+  }
+
+  Future<void> _loadEateryDetails(Map<String, dynamic>? profile) async {
+    final eateryId = (profile?['eateryId'] ?? '').toString().trim();
+    if (eateryId.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _eateryDetails = null;
+        _eateryDetailsError = 'No eatery is linked to this admin account.';
+      });
+      return;
+    }
+
+    try {
+      final details = await FirebaseService.getEatery(eateryId);
+      if (!mounted) return;
+      setState(() {
+        _eateryDetails = details;
+        _eateryDetailsError =
+            details == null ? 'Eatery details could not be found.' : null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _eateryDetails = null;
+        _eateryDetailsError = 'Could not load eatery details: $e';
+      });
+    }
+  }
+
+  Future<void> _editEateryName() async {
+    final details = _eateryDetails;
+    if (details == null || _isSavingEateryName) return;
+
+    final controller = TextEditingController(
+      text: (details['name'] ?? '').toString(),
+    );
+    final formKey = GlobalKey<FormState>();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Edit eatery name'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 100,
+            decoration: const InputDecoration(labelText: 'Eatery name'),
+            validator: (value) {
+              final trimmed = value?.trim() ?? '';
+              if (trimmed.isEmpty) return 'Enter an eatery name.';
+              if (trimmed.length > 100) {
+                return 'Name must be 100 characters or fewer.';
+              }
+              return null;
+            },
+            onFieldSubmitted: (_) {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.of(context).pop(controller.text.trim());
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.of(context).pop(controller.text.trim());
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (name == null || !mounted) return;
+    final currentName = (details['name'] ?? '').toString().trim();
+    if (name == currentName) return;
+
+    setState(() => _isSavingEateryName = true);
+    try {
+      final updated =
+          await FirebaseService.updateCurrentEateryDetails(name: name);
+      if (!mounted) return;
+      setState(() {
+        _eateryDetails = updated;
+        _eateryDetailsError = null;
+        _isSavingEateryName = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Eatery name updated.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSavingEateryName = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update eatery name: $e')),
+      );
+    }
+  }
+
+  Future<void> _editEateryAddress() async {
+    final details = _eateryDetails;
+    if (details == null || _isSavingEateryAddress) return;
+
+    final controller = TextEditingController(
+      text: (details['address'] ?? '').toString(),
+    );
+    final formKey = GlobalKey<FormState>();
+    final address = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Edit eatery address'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 200,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Eatery address',
+              hintText: 'Street, city, province',
+            ),
+            validator: (value) {
+              final trimmed = value?.trim() ?? '';
+              if (trimmed.length > 200) {
+                return 'Address must be 200 characters or fewer.';
+              }
+              return null;
+            },
+            onFieldSubmitted: (_) {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.of(context).pop(controller.text.trim());
+              }
+            },
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.of(context).pop(controller.text.trim());
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (address == null || !mounted) return;
+    final currentAddress = (details['address'] ?? '').toString().trim();
+    if (address == currentAddress) return;
+
+    setState(() => _isSavingEateryAddress = true);
+    try {
+      final updated =
+          await FirebaseService.updateCurrentEateryDetails(address: address);
+      if (!mounted) return;
+      setState(() {
+        _eateryDetails = updated;
+        _eateryDetailsError = null;
+        _isSavingEateryAddress = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Eatery address updated.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSavingEateryAddress = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not update eatery address: $e')),
+      );
     }
   }
 
@@ -318,9 +520,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final user = context.read<AuthProvider>().user;
-    final userEmail = user?.email ?? 'Unknown';
-
     return Theme(
       data: AppTheme.dashboardTheme,
       child: Scaffold(
@@ -345,9 +544,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   32,
                 ),
                 children: [
-                  // User Info Card
-                  _buildUserInfoCard(userEmail),
-                  const SizedBox(height: 24),
+                  if (_isAdmin) ...[
+                    _buildSectionHeader('Eatery Details'),
+                    _buildEateryDetailsCard(),
+                    const SizedBox(height: 24),
+                  ],
 
                   // Notification Settings Section
                   _buildSectionHeader('Notifications'),
@@ -398,61 +599,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildUserInfoCard(String email) {
+  Widget _buildEateryDetailsCard() {
     final scheme = Theme.of(context).colorScheme;
+    final details = _eateryDetails;
     return Card(
       elevation: 0,
-      color: Theme.of(context).colorScheme.primary.withOpacity(0.08),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 28,
-              backgroundColor:
-                  Theme.of(context).colorScheme.primary.withOpacity(0.2),
-              child: Icon(
-                Icons.person,
-                color: Theme.of(context).colorScheme.primary,
-                size: 28,
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        side: BorderSide(color: scheme.outline.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.storefront_outlined),
+            title: const Text('Eatery name'),
+            subtitle: Text(
+              _eateryDetailsError ??
+                  (details?['name']?.toString().trim().isNotEmpty == true
+                      ? details!['name'].toString()
+                      : 'Not set'),
+            ),
+            trailing: _isSavingEateryName
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : IconButton(
+                    tooltip: 'Edit eatery name',
+                    onPressed: details == null ? null : _editEateryName,
+                    icon: const Icon(Icons.edit_outlined),
+                  ),
+          ),
+          if (details != null) ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: const Text('Eatery ID'),
+              subtitle: SelectableText(
+                (details['eateryId'] ?? details['id'] ?? '').toString(),
               ),
             ),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Account',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurface.withValues(alpha: 0.65),
-                    ),
-                  ),
-                  Text(
-                    email,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.location_on_outlined),
+              title: const Text('Address'),
+              subtitle: Text(
+                (details['address'] ?? '').toString().trim().isEmpty
+                    ? 'Not set'
+                    : details['address'].toString(),
               ),
-            ),
-            TextButton(
-              onPressed: () {
-                // Navigate to profile edit
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Profile editing coming soon')),
-                );
-              },
-              child: const Text('Edit'),
+              trailing: _isSavingEateryAddress
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : IconButton(
+                      tooltip: 'Edit eatery address',
+                      onPressed: details == null ? null : _editEateryAddress,
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
             ),
           ],
-        ),
+        ],
       ),
     );
   }

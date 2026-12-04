@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../../services/api_service.dart';
 import '../../../services/attendance_settings_service.dart';
+import '../../../services/staff_shift_gate.dart';
 import '../../../utils/attendance_utils.dart';
 import '../../../utils/staff_utils.dart';
 
@@ -98,44 +99,13 @@ class StaffService {
     required String eateryId,
     required String uid,
     DateTime? now,
-  }) async {
-    final current = now ?? DateTime.now();
-    // Query one day at a time so this lookup only needs Firestore's automatic
-    // single-field indexes. Adding a `uid` filter alongside a `date` range
-    // would require a composite index and break Time In/Out until it builds.
-    final dayKeys = List.generate(
-      3,
-      (offset) => attendanceYmd(
-        attendanceDateOnly(current).subtract(Duration(days: offset)),
-      ),
+  }) {
+    return StaffShiftGate.findOpenShift(
+      db: _db,
+      eateryId: eateryId,
+      uid: uid,
+      now: now,
     );
-    final snapshots = await Future.wait(
-      dayKeys.map(
-        (dateKey) => _db
-            .collection('eateries')
-            .doc(eateryId)
-            .collection('staff_attendance')
-            .where('date', isEqualTo: dateKey)
-            .get(),
-      ),
-    );
-
-    Map<String, dynamic>? latest;
-    DateTime? latestIn;
-    for (final snap in snapshots) {
-      for (final doc in snap.docs) {
-        final data = doc.data();
-        if ((data['uid'] ?? '').toString() != uid) continue;
-        if (!attendanceIsOpen(data)) continue;
-        final timeIn = attendanceAsDateTime(data['timeIn']);
-        if (timeIn == null) continue;
-        if (latestIn == null || timeIn.isAfter(latestIn)) {
-          latestIn = timeIn;
-          latest = {'id': doc.id, ...data};
-        }
-      }
-    }
-    return latest;
   }
 
   /// Starts a shift for [uid] using a server timestamp.

@@ -4,9 +4,38 @@ import 'package:firebase_core_platform_interface/firebase_core_platform_interfac
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smarteat/screens/login_screen.dart';
 import 'package:smarteat/services/auth_provider.dart' as app_auth;
+import 'package:smarteat/services/login_password_storage.dart';
 import 'package:smarteat/theme.dart';
+
+class _MemoryLoginPasswordStorage implements LoginPasswordStorage {
+  String? password;
+
+  @override
+  Future<String?> readPassword() async => password;
+
+  @override
+  Future<void> savePassword(String value) async {
+    password = value;
+  }
+
+  @override
+  Future<void> clearPassword() async {
+    password = null;
+  }
+}
+
+class _FakeAuthProvider extends app_auth.AuthProvider {
+  _FakeAuthProvider(this._loginHandler);
+
+  final Future<void> Function(String email, String password) _loginHandler;
+
+  @override
+  Future<void> login(String email, String password) =>
+      _loginHandler(email, password);
+}
 
 class _FakeFirebasePlatform extends FirebasePlatform {
   _FakeFirebasePlatform() {
@@ -78,28 +107,39 @@ void main() {
     _FakeAuthPlatform();
   });
 
-  Widget buildLoginRouteApp() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  Widget buildLoginRouteApp({
+    LoginPasswordStorage? passwordStorage,
+  }) {
+    final storage = passwordStorage ?? _MemoryLoginPasswordStorage();
     return MaterialApp(
       theme: AppTheme.lightTheme,
       routes: {
         '/': (_) => const Placeholder(key: Key('landing-route')),
         '/login': (_) => ChangeNotifierProvider(
               create: (_) => app_auth.AuthProvider(),
-              child: const LoginScreen(),
+              child: LoginScreen(passwordStorage: storage),
             ),
       },
     );
   }
 
-  Widget buildDirectLoginApp() {
+  Widget buildDirectLoginApp({
+    LoginPasswordStorage? passwordStorage,
+    app_auth.AuthProvider? authProvider,
+  }) {
+    final storage = passwordStorage ?? _MemoryLoginPasswordStorage();
     return MaterialApp(
       theme: AppTheme.lightTheme,
       initialRoute: '/login',
       routes: {
         '/': (_) => const Placeholder(key: Key('landing-route')),
         '/login': (_) => ChangeNotifierProvider(
-              create: (_) => app_auth.AuthProvider(),
-              child: const LoginScreen(),
+              create: (_) => authProvider ?? app_auth.AuthProvider(),
+              child: LoginScreen(passwordStorage: storage),
             ),
       },
     );
@@ -136,6 +176,145 @@ void main() {
     expect(find.byKey(const Key('login-create-account')), findsOneWidget);
     expect(find.byKey(const Key('login-forgot-password')), findsOneWidget);
     expect(find.text('Sign in to your workspace'), findsOneWidget);
+  });
+
+  testWidgets('restores saved email only and lets the user clear it',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'smarteat_remembered_email': 'owner@example.com',
+    });
+    await setSurface(tester, const Size(390, 844));
+    await tester.pumpWidget(buildDirectLoginApp());
+    await settleAuthUi(tester);
+
+    final emailField = tester.widget<TextFormField>(
+      find.byType(TextFormField).first,
+    );
+    final passwordField = tester.widget<TextFormField>(
+      find.byType(TextFormField).last,
+    );
+    expect(emailField.controller?.text, 'owner@example.com');
+    expect(passwordField.controller?.text, isEmpty);
+    expect(find.byKey(const Key('login-remember-email')), findsOneWidget);
+
+    final rememberEmail = find.byKey(const Key('login-remember-email'));
+    await tester.ensureVisible(rememberEmail);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(rememberEmail);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString('smarteat_remembered_email'), isNull);
+  });
+
+  testWidgets('restores a saved password and removes it when unchecked',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'smarteat_remembered_email': 'owner@example.com',
+    });
+    final storage = _MemoryLoginPasswordStorage()..password = 'stored-password';
+    await setSurface(tester, const Size(390, 844));
+    await tester.pumpWidget(buildDirectLoginApp(passwordStorage: storage));
+    await settleAuthUi(tester);
+
+    final passwordField = tester.widget<TextFormField>(
+      find.byType(TextFormField).last,
+    );
+    expect(passwordField.controller?.text, 'stored-password');
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const Key('login-save-password')),
+          )
+          .value,
+      isTrue,
+    );
+
+    final savePassword = find.byKey(const Key('login-save-password'));
+    await tester.ensureVisible(savePassword);
+    await tester.tap(savePassword);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(storage.password, isNull);
+  });
+
+  testWidgets('saves the password only after successful sign-in',
+      (tester) async {
+    final storage = _MemoryLoginPasswordStorage();
+    final authProvider = _FakeAuthProvider((_, __) async {});
+    await setSurface(tester, const Size(390, 844));
+    await tester.pumpWidget(
+      buildDirectLoginApp(
+        passwordStorage: storage,
+        authProvider: authProvider,
+      ),
+    );
+    await settleAuthUi(tester);
+
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'owner@example.com',
+    );
+    await tester.enterText(
+      find.byType(TextFormField).last,
+      'valid-password',
+    );
+    final savePassword = find.byKey(const Key('login-save-password'));
+    await tester.ensureVisible(savePassword);
+    await tester.tap(savePassword);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(storage.password, isNull);
+    final signIn = find.byKey(const Key('login-sign-in'));
+    await tester.ensureVisible(signIn);
+    await tester.tap(signIn);
+    await settleAuthUi(tester);
+
+    expect(storage.password, 'valid-password');
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getString('smarteat_remembered_email'),
+      'owner@example.com',
+    );
+  });
+
+  testWidgets('does not save the password after failed sign-in',
+      (tester) async {
+    final storage = _MemoryLoginPasswordStorage();
+    final authProvider = _FakeAuthProvider((_, __) async {
+      throw FirebaseAuthException(code: 'wrong-password');
+    });
+    await setSurface(tester, const Size(390, 844));
+    await tester.pumpWidget(
+      buildDirectLoginApp(
+        passwordStorage: storage,
+        authProvider: authProvider,
+      ),
+    );
+    await settleAuthUi(tester);
+
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'owner@example.com',
+    );
+    await tester.enterText(
+      find.byType(TextFormField).last,
+      'invalid-password',
+    );
+    final savePassword = find.byKey(const Key('login-save-password'));
+    await tester.ensureVisible(savePassword);
+    await tester.tap(savePassword);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final signIn = find.byKey(const Key('login-sign-in'));
+    await tester.ensureVisible(signIn);
+    await tester.tap(signIn);
+    await settleAuthUi(tester);
+
+    expect(storage.password, isNull);
   });
 
   testWidgets('back control pops to landing when login was pushed',

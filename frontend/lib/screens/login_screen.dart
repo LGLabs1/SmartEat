@@ -1,16 +1,25 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:lottie/lottie.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/auth_provider.dart' as app_auth;
+import '../services/login_password_storage.dart';
 import '../theme.dart';
 import '../widgets/app_logo.dart';
 import '../widgets/inline_error_banner.dart';
 import 'auth_ui.dart';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({Key? key}) : super(key: key);
+  const LoginScreen({
+    Key? key,
+    this.passwordStorage = const SecureLoginPasswordStorage(),
+  }) : super(key: key);
+
+  final LoginPasswordStorage passwordStorage;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -22,6 +31,8 @@ class _LoginScreenState extends State<LoginScreen>
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isLoading = false;
+  bool _rememberEmail = false;
+  bool _savePassword = false;
   bool _obscurePassword = true;
   Object? _inlineAuthError;
 
@@ -40,6 +51,7 @@ class _LoginScreenState extends State<LoginScreen>
 
     _emailFocusNode = FocusNode();
     _passwordFocusNode = FocusNode();
+    unawaited(_loadSavedCredentials());
 
     _fadeController = AnimationController(
       vsync: this,
@@ -137,6 +149,7 @@ class _LoginScreenState extends State<LoginScreen>
     Widget? suffixIcon,
     TextInputType? keyboardType,
     int? maxLines = 1,
+    Iterable<String>? autofillHints,
     FocusNode? focusNode,
     FocusNode? nextFocus,
     bool isLastField = false,
@@ -150,6 +163,7 @@ class _LoginScreenState extends State<LoginScreen>
         validator: validator,
         keyboardType: keyboardType,
         maxLines: maxLines,
+        autofillHints: autofillHints,
         cursorColor: AppTheme.sageAccent,
         style: const TextStyle(color: Colors.white, fontSize: 15),
         textInputAction:
@@ -220,6 +234,8 @@ class _LoginScreenState extends State<LoginScreen>
             _emailController.text.trim(),
             _passwordController.text,
           );
+      final emailSaved = await _saveRememberedEmail(afterSignIn: true);
+      await _persistPasswordAfterSignIn(emailSaved: emailSaved);
     } on FirebaseAuthException catch (e) {
       if (mounted) {
         setState(() => _inlineAuthError = e);
@@ -234,6 +250,131 @@ class _LoginScreenState extends State<LoginScreen>
         setState(() => _isLoading = false);
       }
     }
+  }
+
+  Future<void> _loadSavedCredentials() async {
+    var email = '';
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      email = preferences.getString('smarteat_remembered_email') ?? '';
+    } catch (e) {
+      debugPrint('Could not load remembered login email: $e');
+      _showCredentialStorageError(
+        'This device could not load your saved login email.',
+      );
+    }
+
+    String? password;
+    try {
+      password = await widget.passwordStorage.readPassword();
+    } catch (e) {
+      debugPrint('Could not load saved login password: $e');
+      _showCredentialStorageError(
+        'This device could not load your saved password.',
+      );
+    }
+
+    if (!mounted) return;
+    if (password != null && password.isNotEmpty && email.isEmpty) {
+      await _clearSavedPassword();
+      return;
+    }
+
+    setState(() {
+      if (email.isNotEmpty && _emailController.text.isEmpty) {
+        _emailController.text = email;
+        _rememberEmail = true;
+      }
+      if (password != null &&
+          password.isNotEmpty &&
+          _passwordController.text.isEmpty) {
+        _passwordController.text = password;
+        _savePassword = true;
+      }
+    });
+  }
+
+  Future<bool> _saveRememberedEmail({bool afterSignIn = false}) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      final emailKey = 'smarteat_remembered_email';
+      final email = _emailController.text.trim();
+      if (_rememberEmail && email.isNotEmpty) {
+        await preferences.setString(
+          emailKey,
+          email,
+        );
+      } else {
+        await preferences.remove(emailKey);
+      }
+      return true;
+    } catch (e) {
+      debugPrint('Could not save remembered login email: $e');
+      _showCredentialStorageError(
+        afterSignIn
+            ? 'Signed in, but this device could not save your email.'
+            : 'This device could not update the saved email.',
+      );
+      return false;
+    }
+  }
+
+  Future<void> _persistPasswordAfterSignIn({
+    required bool emailSaved,
+  }) async {
+    try {
+      if (_savePassword && emailSaved) {
+        await widget.passwordStorage.savePassword(_passwordController.text);
+      } else {
+        await widget.passwordStorage.clearPassword();
+        if (_savePassword) {
+          _showCredentialStorageError(
+            'Signed in, but this device could not save your login details.',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Could not save login password: $e');
+      _showCredentialStorageError(
+        'Signed in, but this device could not save your password.',
+      );
+    }
+  }
+
+  Future<void> _clearSavedPassword() async {
+    try {
+      await widget.passwordStorage.clearPassword();
+    } catch (e) {
+      debugPrint('Could not clear saved login password: $e');
+      _showCredentialStorageError(
+        'This device could not remove the saved password.',
+      );
+    }
+  }
+
+  void _showCredentialStorageError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  void _onRememberEmailChanged(bool rememberEmail) {
+    setState(() {
+      _rememberEmail = rememberEmail;
+      if (!rememberEmail) _savePassword = false;
+    });
+    unawaited(_saveRememberedEmail());
+    if (!rememberEmail) unawaited(_clearSavedPassword());
+  }
+
+  void _onSavePasswordChanged(bool savePassword) {
+    setState(() {
+      _savePassword = savePassword;
+      if (savePassword) _rememberEmail = true;
+    });
+    unawaited(_saveRememberedEmail());
+    if (!savePassword) unawaited(_clearSavedPassword());
   }
 
   @override
@@ -629,6 +770,10 @@ class _LoginScreenState extends State<LoginScreen>
               controller: _emailController,
               label: 'Email',
               icon: Icons.email_outlined,
+              autofillHints: const [
+                AutofillHints.username,
+                AutofillHints.email
+              ],
               focusNode: _emailFocusNode,
               nextFocus: _passwordFocusNode,
               keyboardType: TextInputType.emailAddress,
@@ -647,6 +792,7 @@ class _LoginScreenState extends State<LoginScreen>
               controller: _passwordController,
               label: 'Password',
               icon: Icons.lock_outline,
+              autofillHints: const [AutofillHints.password],
               focusNode: _passwordFocusNode,
               isLastField: true,
               obscureText: _obscurePassword,
@@ -668,6 +814,46 @@ class _LoginScreenState extends State<LoginScreen>
                 ),
                 onPressed: _togglePasswordVisibility,
               ),
+            ),
+            CheckboxListTile(
+              key: const Key('login-remember-email'),
+              value: _rememberEmail,
+              onChanged: _isLoading
+                  ? null
+                  : (value) => _onRememberEmailChanged(value ?? false),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Remember email on this device',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Keeps your email ready for your next sign-in.',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              activeColor: AppTheme.sageAccent,
+              checkColor: AppTheme.sageNavy,
+            ),
+            CheckboxListTile(
+              key: const Key('login-save-password'),
+              value: _savePassword,
+              onChanged: _isLoading
+                  ? null
+                  : (value) => _onSavePasswordChanged(value ?? false),
+              controlAffinity: ListTileControlAffinity.leading,
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text(
+                'Save password on this device',
+                style: TextStyle(color: Colors.white70, fontSize: 13),
+              ),
+              subtitle: const Text(
+                'Saved after sign-in. Avoid shared devices.',
+                style: TextStyle(color: Colors.white54, fontSize: 11),
+              ),
+              activeColor: AppTheme.sageAccent,
+              checkColor: AppTheme.sageNavy,
             ),
             Align(
               alignment: Alignment.centerRight,

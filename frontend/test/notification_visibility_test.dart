@@ -17,7 +17,36 @@ void main() {
     );
   });
 
-  test('staff see shared and staff notifications', () {
+  test('legacy notification-history-active records stay hidden from admins',
+      () {
+    expect(
+      notificationVisibleToUser(
+        data: {
+          'audience': 'admin',
+          'allowedRoles': ['admin', 'manager'],
+          'type': 'system',
+          'dedupeKey': 'notification_history_active_E1',
+        },
+        uid: 'admin',
+        isAdmin: true,
+      ),
+      isFalse,
+    );
+  });
+
+  test('staff only see order-created notifications', () {
+    expect(
+      notificationVisibleToUser(
+        data: {
+          'audience': 'all',
+          'allowedRoles': ['all', 'staff', 'admin', 'manager'],
+          'type': 'order_created',
+        },
+        uid: 'staff-1',
+        isAdmin: false,
+      ),
+      isTrue,
+    );
     expect(
       notificationVisibleToUser(
         data: {
@@ -28,7 +57,7 @@ void main() {
         uid: 'staff-1',
         isAdmin: false,
       ),
-      isTrue,
+      isFalse,
     );
     expect(
       notificationVisibleToUser(
@@ -40,11 +69,11 @@ void main() {
         uid: 'staff-1',
         isAdmin: false,
       ),
-      isTrue,
+      isFalse,
     );
   });
 
-  test('staff see targeted notifications regardless of audience', () {
+  test('staff do not see targeted non-order notifications', () {
     expect(
       notificationVisibleToUser(
         data: {
@@ -56,7 +85,7 @@ void main() {
         uid: 'staff-1',
         isAdmin: false,
       ),
-      isTrue,
+      isFalse,
     );
   });
 

@@ -1,5 +1,11 @@
 const { admin, db } = require('../config/firebase');
 
+// `syncSystemNotifications` fans out four tenant-wide collection reads (users,
+// inventory, orders, payables). The client polls it from several screens, so
+// collapse repeat calls for the same eatery into one run per minute.
+const systemSyncCache = new Map();
+const SYSTEM_SYNC_TTL_MS = 60 * 1000;
+
 const VALID_ROLES = new Set(['admin', 'manager', 'staff', 'all']);
 const SENSITIVE_TYPES = new Set([
   'low_stock',
@@ -357,21 +363,6 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
           ignoreKey: `attendance_time_in_${uid}`,
         },
       }));
-      specs.push(specFor({
-        type: 'attendance_time_in',
-        title: 'You timed in',
-        body: `You timed in at ${timeInText}.`,
-        dedupeKey: `attendance_time_in_self_${uid}_${today}`,
-        source: 'attendance',
-        audience: 'staff',
-        targetUids: [uid],
-        data: {
-          ...shared,
-          target: 'profile',
-          route: 'profile',
-          ignoreKey: `attendance_time_in_self_${uid}`,
-        },
-      }));
     }
 
     if (timeOutText) {
@@ -387,21 +378,6 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
           target: 'staff_attendance',
           route: 'staff_attendance',
           ignoreKey: `attendance_time_out_${uid}`,
-        },
-      }));
-      specs.push(specFor({
-        type: 'attendance_time_out',
-        title: 'You timed out',
-        body: `You timed out at ${timeOutText}.`,
-        dedupeKey: `attendance_time_out_self_${uid}_${today}`,
-        source: 'attendance',
-        audience: 'staff',
-        targetUids: [uid],
-        data: {
-          ...shared,
-          target: 'profile',
-          route: 'profile',
-          ignoreKey: `attendance_time_out_self_${uid}`,
         },
       }));
     }
@@ -424,9 +400,6 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
       const adminBody = isLate
         ? `${staffName} has not timed out ${overdueText} after the expected time.`
         : `${staffName} missed time out and needs review.`;
-      const selfBody = isLate
-        ? `You have not timed out ${overdueText} after the expected time.`
-        : 'Your time out needs review.';
       specs.push(specFor({
         type: 'attendance_late_timeout',
         title: 'Staff time out overdue',
@@ -442,23 +415,6 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
           lateTimeout: true,
         },
       }));
-      specs.push(specFor({
-        type: 'attendance_late_timeout',
-        title: 'Time out overdue',
-        body: selfBody,
-        dedupeKey: `attendance_late_timeout_self_${uid}_${today}`,
-        source: 'attendance',
-        audience: 'staff',
-        targetUids: [uid],
-        data: {
-          ...shared,
-          target: 'profile',
-          route: 'profile',
-          ignoreKey: `attendance_late_timeout_self_${uid}`,
-          lateTimeout: true,
-        },
-      }));
-
       if (isLate && data.lateTimeout !== true && String(data.source || '') !== 'admin') {
         await doc.ref.update({
           lateTimeout: true,
@@ -481,6 +437,11 @@ async function syncSystemNotifications({ eateryId }) {
     throw error;
   }
 
+  const cached = systemSyncCache.get(tenant);
+  if (cached && Date.now() - cached.at < SYSTEM_SYNC_TTL_MS) {
+    return cached.result;
+  }
+
   const query = (collectionName, clauses) => {
     let ref = db.collection(collectionName);
     for (const [field, op, value] of clauses) {
@@ -498,14 +459,6 @@ async function syncSystemNotifications({ eateryId }) {
 
   const specs = [];
   const today = manilaDateKey();
-
-  specs.push(specFor({
-    type: 'system',
-    title: 'Notification history is active',
-    body: 'System notifications are stored permanently in this workspace.',
-    dedupeKey: `notification_history_active_${today}`,
-    audience: 'all',
-  }));
 
   const pendingStaff = snapshotDocs(usersSnap).filter((doc) => {
     const data = doc.data() || {};
@@ -628,10 +581,12 @@ async function syncSystemNotifications({ eateryId }) {
   const results = await Promise.all(
     specs.map((spec) => writeSystemNotification({ ...spec, eateryId: tenant })),
   );
-  return {
+  const result = {
     total: results.length,
-    created: results.filter((result) => result.created).length,
+    created: results.filter((entry) => entry.created).length,
   };
+  systemSyncCache.set(tenant, { at: Date.now(), result });
+  return result;
 }
 
 function userRolesFor(role) {
@@ -644,6 +599,16 @@ function userRolesFor(role) {
 }
 
 function notificationVisibleTo(data, uid, role) {
+  const dedupeKey = cleanText(data.dedupeKey, 160).toLowerCase();
+  if (dedupeKey.startsWith('notification_history_active_')) return false;
+
+  const normalizedRole = String(role || '').trim().toLowerCase();
+  const privileged = normalizedRole === 'admin' ||
+    normalizedRole === 'manager' ||
+    normalizedRole === 'owner';
+  const type = cleanText(data.type, 80).toLowerCase();
+  if (!privileged && type !== 'order_created') return false;
+
   const targets = normalizeStringList(data.targetUids);
   if (targets.length) return Boolean(uid) && targets.includes(uid);
   const roles = normalizeRoles({

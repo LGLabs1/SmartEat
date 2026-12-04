@@ -275,6 +275,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   List<Map<String, dynamic>> _payables = [];
   bool _isLoading = false;
 
+  // Re-opening Analytics for the same range within the TTL reuses the previous
+  // payload instead of firing the full 12-read batch again.
+  List<dynamic>? _analyticsCacheResults;
+  String _analyticsCacheKey = '';
+  DateTime? _analyticsCacheAt;
+
   int _selectedRangeDays = 14;
   ReportPeriodSelection _selection = ReportPeriodSelection(
     month: ReportPeriod.month(DateTime.now()),
@@ -437,6 +443,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
       final exclusiveEnd = _selection.exclusiveEnd();
       final days = exclusiveEnd.difference(startDate).inDays;
 
+      final cacheKey =
+          '${startDate.toIso8601String()}|${exclusiveEnd.toIso8601String()}|$_selectedRangeDays';
+      final cachedAt = _analyticsCacheAt;
+      if (_analyticsCacheResults != null &&
+          _analyticsCacheKey == cacheKey &&
+          cachedAt != null &&
+          DateTime.now().difference(cachedAt) < const Duration(minutes: 2)) {
+        _applyAnalyticsResults(_analyticsCacheResults!, days, startDate);
+        return;
+      }
+
       final ordersForRangeFuture = ApiService.getOrdersByDateRange(
         startDate: startDate,
         endDate: exclusiveEnd,
@@ -472,63 +489,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
             .catchError((_) => <String, dynamic>{'data': const []}),
       ]);
 
-      if (mounted) {
-        List<Map<String, dynamic>> asList(dynamic raw) {
-          if (raw is List)
-            return raw
-                .whereType<Map>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList();
-          if (raw is Map) {
-            final data = raw['data'];
-            if (data is List)
-              return data
-                  .whereType<Map>()
-                  .map((e) => Map<String, dynamic>.from(e))
-                  .toList();
-          }
-          return const [];
-        }
-
-        final ordersForRange = asList(results[8]);
-        setState(() {
-          _summaryStats = (results[0] is Map
-              ? (results[0] as Map)['data']
-              : null) as Map<String, dynamic>?;
-          _dailySales = List<Map<String, dynamic>>.from(((results[1] is Map
-                  ? (results[1] as Map)['data']
-                  : null) as Map?)?['dailySales'] ??
-              []);
-          _itemPerformance = List<Map<String, dynamic>>.from(((results[2] is Map
-                  ? (results[2] as Map)['data']
-                  : null) as Map?)?['items'] ??
-              [])
-            ..sort((a, b) {
-              final ar = a['revenue'];
-              final br = b['revenue'];
-              final av = (ar is num) ? ar.toDouble() : 0.0;
-              final bv = (br is num) ? br.toDouble() : 0.0;
-              return bv.compareTo(av);
-            });
-          _topSellingItems = _computeTopSellingItems(ordersForRange);
-          _ordersForRange = ordersForRange;
-          _ordersForecast = List<Map<String, dynamic>>.from(
-              (results[3] is Map ? (results[3] as Map)['data'] : null) ?? []);
-          _salesForecast = List<Map<String, dynamic>>.from(
-              (results[4] is Map ? (results[4] as Map)['data'] : null) ?? []);
-          _recommendations = (results[5] is Map
-              ? (results[5] as Map)['data']
-              : null) as Map<String, dynamic>?;
-          _expenses = List<Map<String, dynamic>>.from(
-              (results[6] is Map ? (results[6] as Map)['data'] : null) ?? []);
-          _payables = List<Map<String, dynamic>>.from(
-              (results[7] is Map ? (results[7] as Map)['data'] : null) ?? []);
-          _stockMovements = asList(results[9]);
-          _inventoryItems = asList(results[10]);
-          _damagedItems = asList(results[11]);
-          _isLoading = false;
-        });
-      }
+      if (!mounted) return;
+      _analyticsCacheResults = results;
+      _analyticsCacheKey = cacheKey;
+      _analyticsCacheAt = DateTime.now();
+      _applyAnalyticsResults(results, days, startDate);
     } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
@@ -540,6 +505,70 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
         );
       }
     }
+  }
+
+  void _applyAnalyticsResults(
+    List<dynamic> results,
+    int days,
+    DateTime startDate,
+  ) {
+    if (!mounted) return;
+
+    List<Map<String, dynamic>> asList(dynamic raw) {
+      if (raw is List)
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      if (raw is Map) {
+        final data = raw['data'];
+        if (data is List)
+          return data
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+      }
+      return const [];
+    }
+
+    final ordersForRange = asList(results[8]);
+    setState(() {
+      _summaryStats = (results[0] is Map
+          ? (results[0] as Map)['data']
+          : null) as Map<String, dynamic>?;
+      _dailySales = List<Map<String, dynamic>>.from(((results[1] is Map
+              ? (results[1] as Map)['data']
+              : null) as Map?)?['dailySales'] ??
+          []);
+      _itemPerformance = List<Map<String, dynamic>>.from(
+          ((results[2] is Map ? (results[2] as Map)['data'] : null)
+                  as Map?)?['items'] ??
+              [])
+        ..sort((a, b) {
+          final ar = a['revenue'];
+          final br = b['revenue'];
+          final av = (ar is num) ? ar.toDouble() : 0.0;
+          final bv = (br is num) ? br.toDouble() : 0.0;
+          return bv.compareTo(av);
+        });
+      _topSellingItems = _computeTopSellingItems(ordersForRange);
+      _ordersForRange = ordersForRange;
+      _ordersForecast = List<Map<String, dynamic>>.from(
+          (results[3] is Map ? (results[3] as Map)['data'] : null) ?? []);
+      _salesForecast = List<Map<String, dynamic>>.from(
+          (results[4] is Map ? (results[4] as Map)['data'] : null) ?? []);
+      _recommendations = (results[5] is Map
+          ? (results[5] as Map)['data']
+          : null) as Map<String, dynamic>?;
+      _expenses = List<Map<String, dynamic>>.from(
+          (results[6] is Map ? (results[6] as Map)['data'] : null) ?? []);
+      _payables = List<Map<String, dynamic>>.from(
+          (results[7] is Map ? (results[7] as Map)['data'] : null) ?? []);
+      _stockMovements = asList(results[9]);
+      _inventoryItems = asList(results[10]);
+      _damagedItems = asList(results[11]);
+      _isLoading = false;
+    });
   }
 
   @override

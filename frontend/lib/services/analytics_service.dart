@@ -79,6 +79,11 @@ class AnalyticsService {
   ///   • Dashboard KPI cards (Today's Sales, Orders Today, Low Stock, etc.)
   ///   • SmartSnapshotBuilder (AI context)
   ///   • BusinessContextBuilder (panel summary metrics)
+  // Once a legacy top-level collection is found empty for an eatery, remember
+  // it for the rest of the session so we do not keep querying it on every
+  // dashboard build.
+  static final Set<String> _legacyEmptyCollections = {};
+
   static Future<List<Map<String, dynamic>>> _fetchCombinedDocs(
       String eateryId, String collectionName) async {
     final Map<String, Map<String, dynamic>> combined = {};
@@ -99,30 +104,55 @@ class AnalyticsService {
       debugPrint('Error fetching subcollection $collectionName: $e');
     }
 
-    // Legacy top-level records awaiting migration.
-    try {
-      final topSnap = await _fs
-          .collection(collectionName)
-          .where('eateryId', isEqualTo: eateryId)
-          .get();
-      for (final doc in topSnap.docs) {
-        combined[doc.id] = {'id': doc.id, ...doc.data()};
+    // Legacy top-level records awaiting migration. Skip the query after we
+    // have seen it return nothing for this eatery.
+    final legacyKey = '$eateryId|$collectionName';
+    if (!_legacyEmptyCollections.contains(legacyKey)) {
+      try {
+        final topSnap = await _fs
+            .collection(collectionName)
+            .where('eateryId', isEqualTo: eateryId)
+            .get();
+        if (topSnap.docs.isEmpty) {
+          _legacyEmptyCollections.add(legacyKey);
+        }
+        for (final doc in topSnap.docs) {
+          combined[doc.id] = {'id': doc.id, ...doc.data()};
+        }
+      } catch (e) {
+        debugPrint('Error fetching top-level $collectionName: $e');
       }
-    } catch (e) {
-      debugPrint('Error fetching top-level $collectionName: $e');
     }
 
     return combined.values.toList();
   }
 
-  // Concurrent callers for the same eatery share one build. A single dashboard
-  // load / AI context build fans out into ~12 KPI helpers that all call this,
-  // each costing 7 Firestore reads — de-duplicating collapses that to one.
+  // Concurrent callers for the same eatery share one build. A completed build
+  // is cached briefly so the dashboard, health score, trend, and AI context do
+  // not each re-read the same collections.
   static Future<DashboardModel>? _modelInFlight;
   static String? _modelInFlightKey;
+  static DashboardModel? _modelCache;
+  static String? _modelCacheKey;
+  static DateTime? _modelCacheAt;
+  static const Duration _modelCacheTtl = Duration(minutes: 3);
+
+  static final Map<String, Map<String, dynamic>> _trendCache = {};
+  static final Map<String, DateTime> _trendCacheAt = {};
+  static final Map<String, Map<String, dynamic>> _forecastCache = {};
+  static final Map<String, DateTime> _forecastCacheAt = {};
 
   /// Master analytics fetcher used by Dashboard and AI.
   static Future<DashboardModel> getDashboardModel(String eateryId) {
+    final cached = _modelCache;
+    final cachedAt = _modelCacheAt;
+    if (cached != null &&
+        _modelCacheKey == eateryId &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _modelCacheTtl) {
+      return Future.value(cached);
+    }
+
     final inFlight = _modelInFlight;
     if (inFlight != null && _modelInFlightKey == eateryId) {
       return inFlight;
@@ -130,12 +160,30 @@ class AnalyticsService {
     final future = _computeDashboardModel(eateryId);
     _modelInFlight = future;
     _modelInFlightKey = eateryId;
+    future.then((model) {
+      _modelCache = model;
+      _modelCacheKey = eateryId;
+      _modelCacheAt = DateTime.now();
+    }, onError: (_) {});
     return future.whenComplete(() {
       if (identical(_modelInFlight, future)) {
         _modelInFlight = null;
         _modelInFlightKey = null;
       }
     });
+  }
+
+  /// Drops the cached model so the next read reflects a recent write.
+  static void invalidateModel({String? eateryId}) {
+    if (eateryId == null || _modelCacheKey == eateryId) {
+      _modelCache = null;
+      _modelCacheKey = null;
+      _modelCacheAt = null;
+    }
+    _trendCache.clear();
+    _trendCacheAt.clear();
+    _forecastCache.clear();
+    _forecastCacheAt.clear();
   }
 
   static Future<DashboardModel> _computeDashboardModel(String eateryId) async {
@@ -145,52 +193,38 @@ class AnalyticsService {
     final weekStart = todayStart.subtract(const Duration(days: 7));
     final monthStart = DateTime(now.year, now.month, 1);
     final last30Start = todayStart.subtract(const Duration(days: 30));
+    // One query for the widest window; the shorter buckets are derived in
+    // memory below. This replaces five overlapping order queries.
+    final rangeStart =
+        monthStart.isBefore(last30Start) ? monthStart : last30Start;
 
-    // Single-field queries (createdAt only) — no composite index needed.
-    final orderSnaps = await Future.wait([
-      // 0 — today's orders (all statuses)
-      _col(eateryId, FirebaseService.ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(todayStart))
-          .get(),
-      // 1 — yesterday's orders (all statuses)
-      _col(eateryId, FirebaseService.ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(yesterdayStart))
-          .where('createdAt', isLessThan: Timestamp.fromDate(todayStart))
-          .get(),
-      // 2 — last 7 days (all statuses)
-      _col(eateryId, FirebaseService.ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(weekStart))
-          .get(),
-      // 3 — this month (all statuses)
-      _col(eateryId, FirebaseService.ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(monthStart))
-          .get(),
-      // 4 — last 30 days (for best sellers / menu)
-      _col(eateryId, FirebaseService.ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(last30Start))
-          .get(),
-    ]);
+    final orderSnap = await _col(eateryId, FirebaseService.ordersCollection)
+        .where('createdAt',
+            isGreaterThanOrEqualTo: Timestamp.fromDate(rangeStart))
+        .get();
+
+    final allDocs = orderSnap.docs
+        .map((d) => <String, dynamic>{'id': d.id, ...d.data()})
+        .toList();
+    List<Map<String, dynamic>> docsSince(DateTime start, {DateTime? before}) {
+      return allDocs.where((d) {
+        final dt = _parseTs(d['createdAt']);
+        if (dt == null || dt.isBefore(start)) return false;
+        if (before != null && !dt.isBefore(before)) return false;
+        return true;
+      }).toList();
+    }
+
+    final todayDocs = docsSince(todayStart);
+    final yestDocs = docsSince(yesterdayStart, before: todayStart);
+    final weekDocs = docsSince(weekStart);
+    final monthDocs = docsSince(monthStart);
+    final last30Docs = docsSince(last30Start);
 
     final invDocs =
         await _fetchCombinedDocs(eateryId, FirebaseService.inventoryCollection);
     final menuDocs =
         await _fetchCombinedDocs(eateryId, FirebaseService.menuCollection);
-
-    final todayDocs =
-        orderSnaps[0].docs.map((d) => {'id': d.id, ...d.data()}).toList();
-    final yestDocs =
-        orderSnaps[1].docs.map((d) => {'id': d.id, ...d.data()}).toList();
-    final weekDocs =
-        orderSnaps[2].docs.map((d) => {'id': d.id, ...d.data()}).toList();
-    final monthDocs =
-        orderSnaps[3].docs.map((d) => {'id': d.id, ...d.data()}).toList();
-    final last30Docs =
-        orderSnaps[4].docs.map((d) => {'id': d.id, ...d.data()}).toList();
 
     return DashboardModel._compute(
       eateryId: eateryId,
@@ -530,6 +564,14 @@ class AnalyticsService {
 
   static Future<Map<String, dynamic>> getSalesTrend(String eateryId,
       {int days = 14}) async {
+    final cacheKey = '$eateryId|$days';
+    final cachedAt = _trendCacheAt[cacheKey];
+    final cached = _trendCache[cacheKey];
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _modelCacheTtl) {
+      return cached;
+    }
     try {
       final since =
           _startOfDay(DateTime.now()).subtract(Duration(days: days - 1));
@@ -566,13 +608,16 @@ class AnalyticsService {
           : secondHalf < firstHalf
               ? 'declining'
               : 'stable';
-      return {
+      final result = {
         'dailyTrend': trendList,
         'trendDirection': trend,
         'periodDays': days,
         'totalRevenue': double.parse(
             daily.values.fold(0.0, (a, b) => a + b).toStringAsFixed(2)),
       };
+      _trendCache[cacheKey] = result;
+      _trendCacheAt[cacheKey] = DateTime.now();
+      return result;
     } catch (e) {
       debugPrint('getSalesTrend error: $e');
       return {'dailyTrend': [], 'trendDirection': 'unknown'};
@@ -710,6 +755,14 @@ class AnalyticsService {
 
   static Future<Map<String, dynamic>> getSalesForecast(String eateryId,
       {int forecastDays = 7}) async {
+    final cacheKey = '$eateryId|$forecastDays';
+    final cachedAt = _forecastCacheAt[cacheKey];
+    final cached = _forecastCache[cacheKey];
+    if (cached != null &&
+        cachedAt != null &&
+        DateTime.now().difference(cachedAt) < _modelCacheTtl) {
+      return cached;
+    }
     try {
       final since = DateTime.now().subtract(const Duration(days: 56));
       final snap = await _col(eateryId, FirebaseService.ordersCollection)
@@ -743,11 +796,14 @@ class AnalyticsService {
           'isWeekend': date.weekday == 6 || date.weekday == 7,
         });
       }
-      return {
+      final result = {
         'forecast': forecast,
         'basisDays': 56,
         'method': 'day_of_week_average'
       };
+      _forecastCache[cacheKey] = result;
+      _forecastCacheAt[cacheKey] = DateTime.now();
+      return result;
     } catch (e) {
       debugPrint('getSalesForecast error: $e');
       return {'forecast': []};
@@ -830,6 +886,9 @@ class DashboardModel {
   final double totalInventoryValue;
   final List<Map<String, dynamic>>
       lowStockItems; // {name, currentStock, minStock, unit, isCritical, deficit}
+  /// Raw inventory documents already fetched for this model, so screens can
+  /// reuse them instead of issuing another inventory read.
+  final List<Map<String, dynamic>> inventoryItems;
 
   // ── Pending / voided ──────────────────────────────────────────────────
   final int pendingOrderCount;
@@ -878,6 +937,7 @@ class DashboardModel {
     required this.criticalStockCount,
     required this.totalInventoryValue,
     required this.lowStockItems,
+    required this.inventoryItems,
     required this.pendingOrderCount,
     required this.pendingOrderValue,
   });
@@ -1196,6 +1256,7 @@ class DashboardModel {
       criticalStockCount: critical,
       totalInventoryValue: double.parse(totalInvValue.toStringAsFixed(2)),
       lowStockItems: lowStockItems,
+      inventoryItems: List<Map<String, dynamic>>.from(invDocs),
       pendingOrderCount: pendingOrderCount,
       pendingOrderValue: double.parse(pendingOrderValue.toStringAsFixed(2)),
     );

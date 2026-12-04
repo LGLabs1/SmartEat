@@ -32,16 +32,6 @@ class NotificationsScreen extends StatefulWidget {
 }
 
 class _NotificationsScreenState extends State<NotificationsScreen> {
-  static const List<String> _filters = <String>[
-    'All',
-    'Unread',
-    'Inventory',
-    'Bills',
-    'Orders',
-    'Attendance',
-    'Push',
-  ];
-
   final NotificationRepository _repository = NotificationRepository();
   Timer? _pollTimer;
   bool _isProfileLoading = true;
@@ -49,7 +39,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   bool _isWorking = false;
   String? _error;
   String? _bannerError;
-  String _filter = 'All';
   String _eateryId = '';
   String _uid = '';
   bool _isAdmin = false;
@@ -134,7 +123,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     });
     await _loadNotifications();
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+    // Poll less often, and only while this screen is visible in a foreground
+    // app. Notifications are not time-critical to the second.
+    _pollTimer = Timer.periodic(const Duration(seconds: 180), (_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
       _loadNotifications(silent: true);
     });
   }
@@ -288,37 +284,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
-  List<NotificationItem> _applyFilter(List<NotificationItem> items) {
-    final filtered = items.where((n) {
-      switch (_filter) {
-        case 'Unread':
-          return !n.isRead;
-        case 'Inventory':
-          return n.type == 'low_stock' ||
-              n.type == 'out_of_stock' ||
-              n.source == 'inventory';
-        case 'Bills':
-          return n.type == 'bill_due_soon' ||
-              n.type == 'bill_overdue' ||
-              n.source == 'payable' ||
-              n.type == 'bill' ||
-              n.type == 'payable';
-        case 'Orders':
-          return n.type == 'order' || n.source == 'orders';
-        case 'Attendance':
-          return n.type == 'attendance' || n.source == 'attendance';
-        case 'Push':
-          return n.source == 'push' || n.type == 'push';
-        case 'All':
-        default:
-          return true;
-      }
-    }).toList();
-    filtered.sort((a, b) {
+  List<NotificationItem> _sortedNotifications(List<NotificationItem> items) {
+    final sorted = List<NotificationItem>.from(items);
+    sorted.sort((a, b) {
       if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
       return b.createdAt.compareTo(a.createdAt);
     });
-    return filtered;
+    return sorted;
   }
 
   IconData _getIconForType(String type, String source) {
@@ -335,6 +307,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       case 'payable':
         return Icons.receipt_long_outlined;
       case 'order':
+      case 'order_created':
         return Icons.receipt_outlined;
       case 'attendance':
         return Icons.access_time;
@@ -363,6 +336,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       case 'payable':
         return AppTheme.sageBlue;
       case 'order':
+      case 'order_created':
         return AppTheme.sageSuccess;
       case 'attendance':
         return AppTheme.sageCyan;
@@ -400,7 +374,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ))
         .toList();
     final unread = visible.where((n) => !n.isRead).toList();
-    final filtered = _applyFilter(visible);
+    final filtered = _sortedNotifications(visible);
     return Theme(
       data: AppTheme.dashboardTheme,
       child: Scaffold(
@@ -408,7 +382,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         appBar: _buildAppBar(unread),
         body: Column(
           children: [
-            _buildFilterBar(unread.length),
             if (_bannerError != null)
               Container(
                 width: double.infinity,
@@ -433,10 +406,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   : _error != null
                       ? _buildErrorState(_error)
                       : filtered.isEmpty
-                          ? _buildEmptyState(
-                              filteredBy: _filter,
-                              hasAny: visible.isNotEmpty,
-                            )
+                          ? _buildEmptyState()
                           : _buildNotificationList(filtered),
             ),
           ],
@@ -481,35 +451,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           tooltip: 'Refresh',
         ),
       ],
-    );
-  }
-
-  Widget _buildFilterBar(int unreadCount) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-      color: AppTheme.sageNavy,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: _filters.map((filter) {
-            final selected = _filter == filter;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                label: filter == 'Unread' && unreadCount > 0
-                    ? Badge(
-                        label: Text('$unreadCount'),
-                        child: const Text('Unread'),
-                      )
-                    : Text(filter),
-                selected: selected,
-                onSelected: (_) => setState(() => _filter = filter),
-              ),
-            );
-          }).toList(),
-        ),
-      ),
     );
   }
 
@@ -851,9 +792,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     );
   }
 
-  Widget _buildEmptyState({required String filteredBy, required bool hasAny}) {
+  Widget _buildEmptyState() {
     final scheme = Theme.of(context).colorScheme;
-    final isFiltered = filteredBy != 'All' || hasAny;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -864,9 +804,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                 size: 64, color: scheme.onSurface.withValues(alpha: 0.35)),
             const SizedBox(height: 16),
             Text(
-              isFiltered
-                  ? 'No $filteredBy notifications'
-                  : 'No notifications yet',
+              'No notifications yet',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w700,
@@ -875,9 +813,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             ),
             const SizedBox(height: 8),
             Text(
-              isFiltered
-                  ? 'Try another filter or pull to refresh.'
-                  : "Updates for your eatery will appear here as things happen.",
+              'Updates for your eatery will appear here as things happen.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: scheme.onSurface.withValues(alpha: 0.65),

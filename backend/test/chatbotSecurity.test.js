@@ -5,6 +5,8 @@ const Module = require('node:module');
 process.env.GEMINI_API_KEY = 'test-key';
 process.env.SAGE_DISABLED = 'false';
 process.env.GEMINI_MODEL = 'test-model';
+delete process.env.GEMINI_MAX_OUTPUT_TOKENS;
+delete process.env.GEMINI_TIMEOUT_MS;
 
 function makeRes() {
   return {
@@ -105,4 +107,64 @@ test('chatbot cache is scoped to the trusted tenant', async () => {
   assert.equal(first.response, 'reply-1');
   assert.equal(second.response, 'reply-2');
   assert.equal(postCalls.length, 2);
+  assert.equal(postCalls[0][1].generationConfig.maxOutputTokens, 768);
+  assert.equal(postCalls[0][2].timeout, 60000);
+});
+
+test('caps an explicitly configured Gemini timeout at one minute', async () => {
+  const previousTimeout = process.env.GEMINI_TIMEOUT_MS;
+  process.env.GEMINI_TIMEOUT_MS = '180000';
+
+  try {
+    const chatbotWithLongTimeout = loadChatbotController();
+    const req = {
+      user: { uid: 'uid-timeout', eateryId: 'eatery-timeout', role: 'admin' },
+      headers: {},
+      body: {
+        message: 'timeout bound test',
+        context: 'SMARTEAT BUSINESS SNAPSHOT\nIntent: General\ntimeout test',
+      },
+    };
+    const res = makeRes();
+
+    await chatbotWithLongTimeout.chat(req, res);
+
+    const lastCall = postCalls[postCalls.length - 1];
+    assert.equal(lastCall[2].timeout, 60000);
+  } finally {
+    if (previousTimeout === undefined) {
+      delete process.env.GEMINI_TIMEOUT_MS;
+    } else {
+      process.env.GEMINI_TIMEOUT_MS = previousTimeout;
+    }
+  }
+});
+
+test('uses the low-latency Gemini Flash-Lite model by default', async () => {
+  const previousModel = process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_MODEL;
+
+  try {
+    const chatbotWithDefaultModel = loadChatbotController();
+    const req = {
+      user: { uid: 'uid-model', eateryId: 'eatery-model', role: 'admin' },
+      headers: {},
+      body: {
+        message: 'default model test',
+        context: 'SMARTEAT BUSINESS SNAPSHOT\nIntent: General\nmodel test',
+      },
+    };
+    const res = makeRes();
+
+    await chatbotWithDefaultModel.chat(req, res);
+
+    const lastCall = postCalls[postCalls.length - 1];
+    assert.match(lastCall[0], /\/models\/gemini-3\.5-flash-lite:generateContent$/);
+  } finally {
+    if (previousModel === undefined) {
+      delete process.env.GEMINI_MODEL;
+    } else {
+      process.env.GEMINI_MODEL = previousModel;
+    }
+  }
 });

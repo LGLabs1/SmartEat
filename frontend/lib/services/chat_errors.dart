@@ -111,8 +111,31 @@ String _describeApiException(ChatApiException error) {
           'It should be back shortly — try me again in a bit 💚';
     case 'AI request timed out':
     case 'ai_timeout':
-      return '⏱️ The model is being slow to answer right now — it may still '
-          'be warming up.\n\nGive it a breather and ask me again.';
+      return '⏱️ Sage is taking longer than the response limit to answer.\n\n'
+          'Try a shorter question, or give it another go shortly.';
+    case 'no_token':
+    case 'No token provided':
+      return '🔐 I didn\'t receive your sign-in token, so I couldn\'t open your '
+          'eatery\'s data.\n\n'
+          'Sign out and back in, then ask me again.';
+    case 'invalid_token':
+    case 'Invalid token':
+      return '🔐 The backend rejected your sign-in token.\n\n'
+          'Sign out and back in to refresh it, then ask me again.';
+    case 'tenant_required':
+    case 'No trusted eatery tenant for this account':
+      return '🏢 Your account is signed in, but it isn\'t linked to an eatery '
+          'yet.\n\n'
+          'Ask an admin to finish setting up your account, then sign in again.';
+    case 'eatery_required':
+      return '🏢 I couldn\'t find your eatery for this request.\n\n'
+          'Sign out and back in. If it keeps happening, ask an admin to check '
+          'your account\'s eatery assignment.';
+    case 'tenant_lookup_failed':
+      return '⏳ I couldn\'t confirm which eatery this account belongs to just '
+          'now — the backend\'s account lookup failed.\n\n'
+          'This is usually temporary (for example, a database quota or '
+          'connection limit). Try me again in a few minutes.';
     case 'invalid_message':
       return '💬 I\'d love to help — I just need a bit more to go on.\n\n'
           'Try naming a period, metric, menu item, order, or stock item.';

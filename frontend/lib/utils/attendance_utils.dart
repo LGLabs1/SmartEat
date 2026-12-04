@@ -78,7 +78,6 @@ bool attendanceNeedsReview(Map<String, dynamic> record) {
 
   final hasTimeIn = attendanceAsDateTime(record['timeIn']) != null;
   final hasTimeOut = attendanceAsDateTime(record['timeOut']) != null;
-  if (hasTimeIn && !hasTimeOut) return true;
 
   if (record['needsReview'] == true && (!hasTimeIn || !hasTimeOut)) {
     return true;

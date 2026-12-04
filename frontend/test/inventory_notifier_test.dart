@@ -35,6 +35,38 @@ void main() {
     expect(notifier.state.error, contains('Stock movements'));
   });
 
+  test('removes a deleted inventory item from the current state', () async {
+    final notifier = InventoryNotifier(
+      repository: _FakeInventoryRepository(
+        items: [
+          InventoryItem(
+            id: 'rice',
+            name: 'Rice',
+            category: 'Grains',
+            currentStock: 12,
+            unit: 'kg',
+            minStock: 2,
+            unitCost: 50,
+          ),
+          InventoryItem(
+            id: 'beans',
+            name: 'Beans',
+            category: 'Grains',
+            currentStock: 8,
+            unit: 'kg',
+            minStock: 2,
+            unitCost: 60,
+          ),
+        ],
+      ),
+    );
+
+    await notifier.load();
+    notifier.removeItemFromState('rice');
+
+    expect(notifier.state.items.map((item) => item.id), ['beans']);
+  });
+
   test('parses inventory rows with non-numeric and malformed fields', () {
     final item = InventoryItem.fromJson({
       'id': 42,

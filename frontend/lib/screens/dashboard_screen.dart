@@ -146,6 +146,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       NotificationTriggerManager();
 
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _userDocSub;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _eateryDocSub;
   StreamSubscription<String>? _aiNavigationSub;
   bool _sidebarVisible = true;
   bool _removalDialogShown = false;
@@ -336,6 +337,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {}
   }
 
+  void _startEateryDocListener(String eateryId) {
+    _eateryDocSub?.cancel();
+    if (eateryId.isEmpty) return;
+
+    _eateryDocSub = FirebaseFirestore.instance
+        .collection('eateries')
+        .doc(eateryId)
+        .snapshots()
+        .listen(
+      (snapshot) {
+        if (!mounted || !snapshot.exists) return;
+        final name = (snapshot.data()?['name'] ?? '').toString().trim();
+        if (name.isNotEmpty && name != _eateryName) {
+          setState(() => _eateryName = name);
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Could not listen for eatery changes: $error');
+      },
+    );
+  }
+
   Future<void> _initializeDashboard() async {
     await _loadRole();
     if (mounted && widget.initialTabIndex == null) {
@@ -390,6 +413,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _setupEateryIdController.dispose();
     _setupPhoneController.dispose();
     _userDocSub?.cancel();
+    _eateryDocSub?.cancel();
     _aiNavigationSub?.cancel();
     super.dispose();
   }
@@ -429,6 +453,59 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
   }
 
+  /// Restores role and eatery scope from custom claims when the Firestore
+  /// profile cannot be read. This keeps the admin dashboard and Sage available
+  /// during transient Firestore outages or quota exhaustion.
+  Future<bool> _applyAuthClaimFallback(String uid) async {
+    var claims = await FirebaseService.getCurrentAuthClaims();
+    var eateryId = FirebaseService.eateryIdFromClaims(claims);
+    if (eateryId == null) {
+      claims = await FirebaseService.getCurrentAuthClaims(forceRefresh: true);
+      eateryId = FirebaseService.eateryIdFromClaims(claims);
+    }
+
+    final hasRoleClaim = (claims['role'] ?? '').toString().trim().isNotEmpty ||
+        claims.containsKey('isAdmin');
+    final resolvedEateryId = eateryId;
+    if (resolvedEateryId == null || !hasRoleClaim || !mounted) return false;
+
+    final isAdmin = isAdminUser(claims);
+    final authUser = context.read<AuthProvider>().user;
+    final authDisplayName = (authUser?.displayName ?? '').trim();
+    final authEmail = (authUser?.email ?? '').trim();
+    final displayName =
+        authDisplayName.isNotEmpty ? authDisplayName : authEmail;
+    final roleChanged = isAdmin != _isAdmin;
+
+    setState(() {
+      _isAdmin = isAdmin;
+      _isApprovedStaff = true;
+      _profileSetupRequired = false;
+      _profileSetupError = null;
+      _roleError = null;
+      _eateryId = resolvedEateryId;
+      if (displayName.isNotEmpty) {
+        _displayName = displayName;
+      }
+      if (roleChanged) {
+        _selectedIndex = 0;
+        _tabHistory.reset(0);
+        _nestedBackHandlers.clear();
+        _visitedTabs
+          ..clear()
+          ..add(0);
+        _tabLoadedAt
+          ..clear()
+          ..[0] = DateTime.now();
+        _tabGenerations.clear();
+      }
+      _isRoleLoading = false;
+    });
+    _startEateryDocListener(resolvedEateryId);
+    _syncAssistantAccess();
+    return true;
+  }
+
   Future<void> _loadRole({bool setLoadingState = true}) async {
     final uid = context.read<AuthProvider>().user?.uid;
     if (uid == null || uid.isEmpty) {
@@ -453,6 +530,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final profile = await FirebaseService.getUserProfile(uid)
           .timeout(const Duration(seconds: 12));
       if (profile == null) {
+        if (await _applyAuthClaimFallback(uid)) return;
         if (!mounted) return;
         final authUser = context.read<AuthProvider>().user;
         final nameParts =
@@ -475,8 +553,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       final isAdmin = isAdminUser(profile);
       final approved = isApprovedUser(profile);
-      final eateryName = (profile['eateryName'] ?? '').toString().trim();
       final eateryId = (profile['eateryId'] ?? '').toString().trim();
+      final eateryName = (profile['eateryName'] ?? '').toString().trim();
       final displayName = staffDisplayName(profile, uid);
       if (!mounted) return;
       final roleChanged = isAdmin != _isAdmin;
@@ -506,6 +584,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _isRoleLoading = false;
         }
       });
+      _startEateryDocListener(eateryId);
       final requestedTab = widget.initialTabIndex;
       final availableTabs = isAdmin ? _adminTabCount : _staffTabCount;
       if (requestedTab != null &&
@@ -530,6 +609,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       _syncAssistantAccess();
     } catch (e) {
+      if (await _applyAuthClaimFallback(uid)) return;
       if (!mounted) return;
       setState(() {
         _profileSetupRequired = false;
@@ -1147,6 +1227,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     final isNarrowSearch = MediaQuery.of(context).size.width < 520;
+    final isWideLayout = MediaQuery.of(context).size.width >= 768;
     const searchHint = 'Search';
     final pageTitle = showStateMessage || _isRoleLoading
         ? 'Smart Eat'
@@ -1358,7 +1439,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             actions: [
               const SageHeaderButton(),
-              if (_canGoBack)
+              if (_canGoBack && !isWideLayout)
                 IconButton(
                   key: const Key('dashboard-menu-button'),
                   tooltip: _sidebarVisible ? 'Hide Menu' : 'Show Menu',
@@ -1749,12 +1830,10 @@ class DashboardHomeTab extends StatefulWidget {
 class _DashboardHomeTabState extends State<DashboardHomeTab> {
   bool _isLoading = true;
   String? _error;
-  List<Map<String, dynamic>> _todayOrders = const [];
   List<Map<String, dynamic>> _lowStock = const [];
   List<Map<String, dynamic>> _payables = const [];
   List<Map<String, dynamic>> _expenses = const [];
   List<Map<String, dynamic>> _itemPerformance = const [];
-  List<Map<String, dynamic>> _dailySales = const [];
   List<Map<String, dynamic>> _stockMovements = const [];
   List<Map<String, dynamic>> _inventoryItems = const [];
   List<Map<String, dynamic>> _damagedItems = const [];
@@ -1763,11 +1842,6 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
   DashboardModel? _model;
 
   String? _eateryId;
-
-  // Health score lives on BusinessContext, not DashboardModel, so it needs its
-  // own call (analytics_service.dart:583).
-  double _healthScore = 0;
-  String _healthLabel = '';
 
   // Seven-day revenue series + next-peak forecast for the Sales Trend card.
   // Loaded once per [_loadDashboard]; never fetched from build().
@@ -1803,19 +1877,16 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
         }
       }
 
+      // Sales, stock levels, inventory values and daily sales now come from the
+      // shared DashboardModel below, so only fetch the datasets that are not
+      // part of it. This removes several duplicate collection reads per load.
       final results = await Future.wait<dynamic>([
-        safe(ApiService.getTodayOrders(), 'getTodayOrders'),
-        safe(ApiService.getLowStockItems(), 'getLowStockItems'),
         safe(ApiService.getPayables(), 'getPayables'),
         safe(ApiService.getExpenses(), 'getExpenses'),
         safe(ApiService.getItemPerformance(), 'getItemPerformance'),
-        safe(ApiService.getDailySalesAnalytics(days: 62),
-            'getDailySalesAnalytics'),
         safe(ApiService.getStockMovements(), 'getStockMovements'),
-        safe(ApiService.getInventoryItems(), 'getInventoryItems'),
         safe(ApiService.getDamagedItems(), 'getDamagedItems'),
       ]);
-      ;
 
       List<Map<String, dynamic>> asList(dynamic raw) {
         try {
@@ -1833,40 +1904,23 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
         return const [];
       }
 
-      final orders = asList(results[0]);
-      final lowStock = asList(results[1]);
-      final payables = asList(results[2]);
-      final expenses = asList(results[3]);
-      final itemPerfRaw = results[4] is Map<String, dynamic>
-          ? results[4] as Map<String, dynamic>
+      final payables = asList(results[0]);
+      final expenses = asList(results[1]);
+      final itemPerfRaw = results[2] is Map<String, dynamic>
+          ? results[2] as Map<String, dynamic>
           : const <String, dynamic>{};
       final itemPerformance = dashboardNestedMapList(itemPerfRaw, 'items');
-      final salesRaw = results[5] is Map<String, dynamic>
-          ? results[5] as Map<String, dynamic>
-          : const <String, dynamic>{};
-      final dailySales = dashboardNestedMapList(salesRaw, 'dailySales');
-      final stockMovements = asList(results[6]);
-      final inventoryItems = asList(results[7]);
-      final damagedItems = asList(results[8]);
+      final stockMovements = asList(results[3]);
+      final damagedItems = asList(results[4]);
 
       // Aggregated KPI model. Skipped when eateryId is unavailable so the
       // list cards below still render rather than failing the whole load.
       DashboardModel? model;
-      double healthScore = 0;
-      String healthLabel = '';
       if (eateryId != null && eateryId.isNotEmpty) {
         try {
           model = await AnalyticsService.getDashboardModel(eateryId);
         } catch (e) {
           debugPrint('DashboardModel fetch failed: $e');
-        }
-        try {
-          final health =
-              await AnalyticsService.getBusinessHealthScore(eateryId);
-          healthScore = (health['score'] as num?)?.toDouble() ?? 0;
-          healthLabel = (health['label'] ?? '').toString();
-        } catch (e) {
-          debugPrint('BusinessHealthScore fetch failed: $e');
         }
       }
 
@@ -1884,16 +1938,12 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
       setState(() {
         _eateryId = eateryId;
         _model = model;
-        _healthScore = healthScore;
-        _healthLabel = healthLabel;
-        _todayOrders = orders;
-        _lowStock = lowStock;
+        _lowStock = model?.lowStockItems ?? const [];
         _payables = payables;
         _expenses = expenses;
         _itemPerformance = itemPerformance;
-        _dailySales = dailySales;
         _stockMovements = stockMovements;
-        _inventoryItems = inventoryItems;
+        _inventoryItems = model?.inventoryItems ?? const [];
         _damagedItems = damagedItems;
         _trendPoints = trendPoints;
         _trendForecast = trendForecast;
@@ -2111,7 +2161,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
 
     final todayRevenue = m?.todayRevenue ?? 0.0;
     final dayChange = m?.dayChangePercent ?? 0.0;
-    final ordersToday = m?.todayTotalOrders ?? _todayOrders.length;
+    final ordersToday = m?.todayTotalOrders ?? 0;
     final pendingToday = m?.todayPendingCount ?? 0;
     final aov = m?.averageOrderValue ?? 0.0;
     final weekRevenue = m?.weekRevenue ?? 0.0;
@@ -2122,15 +2172,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
     final criticalStock = m?.criticalStockCount ?? 0;
 
     final now = DateTime.now();
-    double mtdNetSales = 0;
-    for (final sale in _dailySales) {
-      final date = DateTime.tryParse(sale['date']?.toString() ?? '');
-      if (date == null) continue;
-      if (date.year != now.year || date.month != now.month) continue;
-      mtdNetSales += (sale['revenue'] as num?)?.toDouble() ??
-          (sale['totalAmount'] as num?)?.toDouble() ??
-          0;
-    }
+    final mtdNetSales = m?.monthRevenue ?? 0.0;
     final mtdEnd = DateTime(now.year, now.month + 1, 0, 23, 59, 59, 999);
     final mtdStart = DateTime(now.year, now.month, 1);
     final opExMtd =
@@ -2481,15 +2523,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
     final monthEnd = DateTime(now.year, now.month + 1, 0, 23, 59, 59, 999);
     final totalMonthlyExpenses = BusinessKpis.operatingExpenses(_expenses,
         start: monthStart, end: monthEnd);
-    double mtdNetSales = 0;
-    for (final sale in _dailySales) {
-      final date = DateTime.tryParse(sale['date']?.toString() ?? '');
-      if (date == null || date.year != now.year || date.month != now.month)
-        continue;
-      mtdNetSales += (sale['revenue'] as num?)?.toDouble() ??
-          (sale['totalAmount'] as num?)?.toDouble() ??
-          0;
-    }
+    final mtdNetSales = _model?.monthRevenue ?? 0.0;
     final cogs = BusinessKpis.resolveCogs(
         stockMovements: _stockMovements, itemPerformance: _itemPerformance);
     final menuRows = BusinessKpis.menuProfitRows(_itemPerformance);

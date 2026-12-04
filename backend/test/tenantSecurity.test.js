@@ -96,6 +96,83 @@ test('verifyToken resolves tenant from claim, then Firestore, never from client 
   assert.equal(reqNoTenant.user, undefined);
 });
 
+test('verifyToken reports a database lookup failure separately from a bad session', async () => {
+  const firebaseStub = {
+    admin: {
+      auth: () => ({
+        verifyIdToken: async () => ({
+          uid: 'u-quota',
+          email: 'u-quota@example.com',
+          role: 'staff',
+        }),
+      }),
+    },
+    db: {
+      collection: () => ({
+        doc: () => ({
+          get: async () => {
+            throw new Error('Quota exceeded.');
+          },
+        }),
+      }),
+    },
+  };
+  const auth = loadWithStubs('../src/middleware/auth', {
+    '../config/firebase': firebaseStub,
+  });
+
+  const req = { headers: { authorization: 'Bearer valid-token' } };
+  const res = makeRes();
+  let nextCalled = false;
+  await auth.verifyToken(req, res, () => {
+    nextCalled = true;
+  });
+
+  assert.equal(nextCalled, false);
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.payload.code, 'tenant_lookup_failed');
+});
+
+test('verifyToken caches tenant resolution between requests', async () => {
+  let reads = 0;
+  const firebaseStub = {
+    admin: {
+      auth: () => ({
+        verifyIdToken: async () => ({
+          uid: 'u-cache',
+          email: 'u-cache@example.com',
+          role: 'staff',
+        }),
+      }),
+    },
+    db: {
+      collection: () => ({
+        doc: () => ({
+          get: async () => {
+            reads += 1;
+            return {
+              exists: true,
+              data: () => ({ eateryId: 'cached-tenant', role: 'staff' }),
+            };
+          },
+        }),
+      }),
+    },
+  };
+  const auth = loadWithStubs('../src/middleware/auth', {
+    '../config/firebase': firebaseStub,
+  });
+
+  for (let i = 0; i < 2; i += 1) {
+    const req = { headers: { authorization: 'Bearer valid-token' } };
+    const res = makeRes();
+    await auth.verifyToken(req, res, () => {});
+    assert.equal(req.tenantId, 'cached-tenant');
+  }
+
+  assert.equal(reads, 1);
+});
+
 test('optionalAuth never assigns a client-supplied tenant', async () => {
   const decoded = { ok: { uid: 'u9', role: 'admin' } };
   const firebaseStub = {

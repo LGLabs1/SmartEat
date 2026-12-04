@@ -877,9 +877,9 @@ class NotificationService {
       await persistFeedNotification(
         title: title,
         body: body,
-        type: 'order',
+        type: 'order_created',
         source: 'orders',
-        audience: 'admin',
+        audience: 'all',
         dedupeKey: 'order_created_$orderId',
         data: {
           'orderId': orderId,
@@ -887,6 +887,7 @@ class NotificationService {
           'total': total,
           'itemCount': itemCount,
           'target': 'orders',
+          'ignoreKey': 'order_created',
         },
       );
     }

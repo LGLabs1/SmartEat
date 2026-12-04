@@ -4,9 +4,8 @@ const { db } = require('../config/firebase');
 // Google AI Studio (Gemini) configuration. The API key lives only in the
 // backend environment (GEMINI_API_KEY) - never in client code or git.
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-// gemini-2.5-flash is deprecated for new API keys ("no longer available to
-// new users"); 3.5-flash is a currently available, fast chat model.
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash';
+// Gemini 3.5 Flash-Lite is optimized for low-latency, high-throughput chat.
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const GEMINI_BASE_URL =
   process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
 
@@ -24,16 +23,18 @@ function sageDisabledResponse(streaming = false) {
   return { success: false, error: 'sage_disabled', message: SAGE_DISABLED_MESSAGE, demoDisabled: true };
 }
 
-// Tunable inference settings. Defaults preserve Sage's behaviour; tuning
-// needs only an env change (e.g. GEMINI_MAX_OUTPUT_TOKENS=1200) and no edit.
-// Note: newer Gemini models are "thinking" models - reasoning consumes
-// tokens first, so the budget must leave room for both thoughts and answer.
-const MAX_OUTPUT_TOKENS = parseInt(process.env.GEMINI_MAX_OUTPUT_TOKENS, 10) || 2000;
-const MIN_GEMINI_TIMEOUT_MS = 180000;
-const DEFAULT_GEMINI_TIMEOUT_MS = MIN_GEMINI_TIMEOUT_MS;
-const GEMINI_TIMEOUT = Math.max(
-  parseInt(process.env.GEMINI_TIMEOUT_MS, 10) || DEFAULT_GEMINI_TIMEOUT_MS,
-  MIN_GEMINI_TIMEOUT_MS,
+// Keep the default response concise and bound long waits; both values remain
+// configurable for deployments with different latency requirements.
+const MAX_OUTPUT_TOKENS = parseInt(process.env.GEMINI_MAX_OUTPUT_TOKENS, 10) || 768;
+const MIN_GEMINI_TIMEOUT_MS = 30000;
+const DEFAULT_GEMINI_TIMEOUT_MS = 60000;
+const MAX_GEMINI_TIMEOUT_MS = 60000;
+const GEMINI_TIMEOUT = Math.min(
+  Math.max(
+    parseInt(process.env.GEMINI_TIMEOUT_MS, 10) || DEFAULT_GEMINI_TIMEOUT_MS,
+    MIN_GEMINI_TIMEOUT_MS,
+  ),
+  MAX_GEMINI_TIMEOUT_MS,
 );
 
 // ---------------------------------------------------------------------------
@@ -311,7 +312,7 @@ const mapGeminiError = (error) => {
 
 // Transient Gemini failures (capacity 503/5xx, dropped connections) usually
 // clear within seconds, so retry transparently before surfacing an error.
-const GEMINI_RETRY_ATTEMPTS = parseInt(process.env.GEMINI_RETRY_ATTEMPTS, 10) || 2;
+const GEMINI_RETRY_ATTEMPTS = parseInt(process.env.GEMINI_RETRY_ATTEMPTS, 10) || 1;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const isRetryableGeminiError = (error) => {

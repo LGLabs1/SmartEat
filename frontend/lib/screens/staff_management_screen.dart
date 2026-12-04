@@ -676,15 +676,16 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
             ? attendanceStatusForUnit(normalizedUnit)
             : attendanceAbsent);
     final hasCompleteTimes = timeIn != null && timeOut != null;
+    final isOpenShift = timeIn != null && timeOut == null;
     final needsReviewFlag =
-        hasCompleteTimes ? false : (needsReview || timeIn != null);
+        hasCompleteTimes ? false : (!isOpenShift && needsReview);
     final data = <String, dynamic>{
       'eateryId': eateryId,
       'uid': uid,
       'date': _fmtDate(selectedDay),
       'present': present,
       'workUnit': normalizedUnit,
-      'status': status,
+      'status': isOpenShift ? attendanceInProgress : status,
       'needsReview': needsReviewFlag,
       'lateTimeout': hasCompleteTimes ? false : null,
       'source': 'admin',

@@ -348,6 +348,91 @@ test('eateries: join lookup works while non-metadata docs stay private', async (
   await assertSucceeds(db('other').doc('eateries/E2').get());
 });
 
+test('eateries: admins may update only their eatery name and address', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+  const otherAdmin = db('other');
+  const eatery = 'eateries/E1';
+
+  await assertSucceeds(
+    admin.doc(eatery).update({ name: 'Updated Eatery', updatedAt: new Date() }),
+  );
+  await assertSucceeds(
+    admin.doc(eatery).update({
+      address: '123 Main St, Davao City',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertSucceeds(
+    admin.doc(eatery).update({
+      name: 'Updated Again',
+      address: '',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    staff.doc(eatery).update({ name: 'Staff Edit', updatedAt: new Date() }),
+  );
+  await assertFails(
+    staff.doc(eatery).update({ address: 'Staff Address', updatedAt: new Date() }),
+  );
+  await assertFails(
+    otherAdmin.doc(eatery).update({ name: 'Cross Eatery', updatedAt: new Date() }),
+  );
+  await assertFails(
+    admin.doc(eatery).update({
+      name: 'Changed Owner',
+      ownerUid: 'other',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    admin.doc(eatery).update({ name: '', updatedAt: new Date() }),
+  );
+  await assertFails(
+    admin.doc(eatery).update({
+      name: 'x'.repeat(101),
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    admin.doc(eatery).update({
+      address: 'x'.repeat(201),
+      updatedAt: new Date(),
+    }),
+  );
+});
+
+test('eateries: custom claims admin and legacy eatery docs can update name/address', async () => {
+  await seed(async (firestore) => {
+    await firestore.doc('eateries/E1').set({
+      name: 'Legacy Eatery',
+      ownerUid: 'legacy-owner',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  });
+
+  const claimsAdmin = env
+    .authenticatedContext('claims-admin', { role: 'admin', eateryId: 'E1' })
+    .firestore();
+
+  await assertSucceeds(
+    claimsAdmin.doc('eateries/E1').update({
+      name: 'Claims Updated',
+      address: '456 Legacy Rd',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    claimsAdmin.doc('eateries/E1').update({
+      name: 'Wrong Eatery',
+      updatedAt: new Date(),
+    }),
+  );
+});
+
 test('users: legitimate approval works and stays eatery-scoped', async () => {
   await seedBase();
   const admin = db('admin');

@@ -145,6 +145,14 @@ bool notificationVisibleToUser({
   required bool isAdmin,
   bool isManager = false,
 }) {
+  final dedupeKey = (data['dedupeKey'] ?? '').toString().trim().toLowerCase();
+  if (dedupeKey.startsWith('notification_history_active_')) return false;
+
+  final type = (data['type'] ?? '').toString().trim().toLowerCase();
+  if (!isAdmin && !isManager && type != 'order_created') {
+    return false;
+  }
+
   final targets = notificationStringList(data['targetUids']);
   if (targets.isNotEmpty) {
     return uid.isNotEmpty && targets.contains(uid.trim());

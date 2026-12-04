@@ -12,6 +12,7 @@ import '../utils/staff_utils.dart';
 import 'business_context_builder.dart';
 import 'notification_service.dart';
 import 'sms_service.dart';
+import 'staff_shift_gate.dart';
 
 class _OrderDeductionResult {
   const _OrderDeductionResult({
@@ -1138,6 +1139,52 @@ class FirebaseService {
     };
   }
 
+  static Future<Map<String, dynamic>> updateCurrentEateryDetails({
+    String? name,
+    String? address,
+  }) async {
+    if (name == null && address == null) {
+      throw ArgumentError('At least one eatery field must be provided.');
+    }
+
+    final updates = <String, dynamic>{
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (name != null) {
+      final trimmedName = name.trim();
+      if (trimmedName.isEmpty || trimmedName.length > 100) {
+        throw ArgumentError.value(
+            name, 'name', 'Enter a name up to 100 characters');
+      }
+      updates['name'] = trimmedName;
+    }
+    if (address != null) {
+      final trimmedAddress = address.trim();
+      if (trimmedAddress.length > 200) {
+        throw ArgumentError.value(
+            address, 'address', 'Address must be 200 characters or fewer');
+      }
+      updates['address'] = trimmedAddress;
+    }
+
+    final uid = _auth.currentUser?.uid;
+    if (uid != null) invalidateUserProfileCache(uid);
+    await _requireAdmin(forceRefresh: true);
+    final eateryId = await _requireCurrentEateryId();
+    final docRef = _firestore.collection(eateriesCollection).doc(eateryId);
+    await docRef.update(updates);
+
+    BusinessContextBuilder.invalidate(eateryId: eateryId);
+    final updated = await docRef.get();
+    return {'id': updated.id, ...?updated.data()};
+  }
+
+  static Future<Map<String, dynamic>> updateCurrentEateryName(
+    String name,
+  ) {
+    return updateCurrentEateryDetails(name: name);
+  }
+
   static Future<Map<String, dynamic>> createEatery({
     required String eateryId,
     required String name,
@@ -1204,6 +1251,33 @@ class FirebaseService {
 
   static Future<String?> getCurrentEateryId() => _getCurrentEateryId();
 
+  /// Reads the current user's custom claims without touching Firestore.
+  /// Used as a fallback when the profile document cannot be read (for example
+  /// while Firestore is rate-limited) so role and eatery scoping still work.
+  static Future<Map<String, dynamic>> getCurrentAuthClaims({
+    bool forceRefresh = false,
+  }) async {
+    final user = _auth.currentUser;
+    if (user == null) return const <String, dynamic>{};
+    try {
+      final token = await user.getIdTokenResult(forceRefresh);
+      return Map<String, dynamic>.from(
+        token.claims ?? const <String, dynamic>{},
+      );
+    } catch (error) {
+      debugPrint('Unable to read auth claims: $error');
+      return const <String, dynamic>{};
+    }
+  }
+
+  static String? eateryIdFromClaims(Map<String, dynamic> claims) {
+    for (final key in const ['eateryId', 'eatery_id', 'tenantId']) {
+      final value = (claims[key] ?? '').toString().trim();
+      if (value.isNotEmpty) return value;
+    }
+    return null;
+  }
+
   // OPTIMIZATION: the user→eatery mapping almost never changes, but it costs
   // a Firestore round-trip that used to run before every chat message and
   // every context build. Cache it briefly and share concurrent lookups.
@@ -1251,6 +1325,19 @@ class FirebaseService {
       final eateryId = (data?['eateryId'] ?? '').toString().trim();
       _storeEateryId(uid, eateryId.isEmpty ? null : eateryId);
       return eateryId.isEmpty ? null : eateryId;
+    } catch (error) {
+      final cachedClaims = await getCurrentAuthClaims();
+      var eateryId = eateryIdFromClaims(cachedClaims);
+      if (eateryId == null) {
+        final refreshedClaims = await getCurrentAuthClaims(forceRefresh: true);
+        eateryId = eateryIdFromClaims(refreshedClaims);
+      }
+      if (eateryId != null) {
+        _storeEateryId(uid, eateryId);
+        return eateryId;
+      }
+      debugPrint('Unable to resolve eatery from profile or claims: $error');
+      rethrow;
     } finally {
       _eateryIdInFlight = null;
     }
@@ -1353,17 +1440,34 @@ class FirebaseService {
     return future;
   }
 
-  static Future<Map<String, dynamic>> _requireCurrentUserProfile() async {
+  static Future<Map<String, dynamic>> _requireCurrentUserProfile({
+    bool forceRefresh = false,
+  }) async {
     final uid = _auth.currentUser?.uid;
     if (uid == null || uid.isEmpty) {
       throw Exception('Not authenticated');
     }
+    if (forceRefresh) invalidateUserProfileCache(uid);
     try {
       final profile = await _loadUserProfile(uid);
-      if (profile == null) {
-        throw Exception('User profile not found');
+      if (profile != null) return profile;
+
+      final claims = await getCurrentAuthClaims(forceRefresh: forceRefresh);
+      final hasRoleClaim =
+          (claims['role'] ?? '').toString().trim().isNotEmpty ||
+              claims.containsKey('isAdmin');
+      final eateryId = eateryIdFromClaims(claims);
+      if (hasRoleClaim && eateryId != null) {
+        final fallbackProfile = <String, dynamic>{
+          ...claims,
+          'uid': uid,
+          'id': uid,
+          'eateryId': eateryId,
+        };
+        _storeProfile(uid, fallbackProfile);
+        return Map<String, dynamic>.from(fallbackProfile);
       }
-      return profile;
+      throw Exception('User profile not found');
     } catch (error, stackTrace) {
       debugFirestoreError(error, stackTrace,
           collection: usersCollection,
@@ -1374,20 +1478,15 @@ class FirebaseService {
     }
   }
 
-  static Future<void> _requireAdmin() async {
-    final profile = await _requireCurrentUserProfile();
-    final role = (profile['role'] ?? '').toString().trim().toLowerCase();
-    final dynamic isAdminRaw = profile['isAdmin'];
-    final bool isAdminFlag = isAdminRaw == true ||
-        isAdminRaw == 1 ||
-        (isAdminRaw is String && isAdminRaw.toLowerCase().trim() == 'true');
-    final isAdmin = isAdminFlag || role == 'admin';
-    if (!isAdmin) {
+  static Future<void> _requireAdmin({bool forceRefresh = false}) async {
+    final profile =
+        await _requireCurrentUserProfile(forceRefresh: forceRefresh);
+    if (!isAdminUser(profile)) {
       throw Exception('Access denied');
     }
   }
 
-  static Future<void> _requireStaffOrAdmin() async {
+  static Future<Map<String, dynamic>> _requireStaffOrAdmin() async {
     final profile = await _requireCurrentUserProfile();
     final role = (profile['role'] ?? '').toString().trim().toLowerCase();
     final dynamic isAdminRaw = profile['isAdmin'];
@@ -1401,6 +1500,7 @@ class FirebaseService {
     if (!isAdmin && !(isStaff && approved)) {
       throw Exception('Access denied');
     }
+    return profile;
   }
 
   static String _norm(String input) {
@@ -2214,6 +2314,12 @@ class FirebaseService {
       final currentUser = _auth.currentUser;
       final createdByUid = currentUser?.uid ?? '';
       final userProfile = await _requireCurrentUserProfile();
+      await StaffShiftGate.requireOpenShiftForStaff(
+        db: _firestore,
+        eateryId: eateryId,
+        uid: createdByUid,
+        role: (userProfile['role'] ?? '').toString(),
+      );
       final firstName = (userProfile['firstName'] ?? '').toString().trim();
       final lastName = (userProfile['lastName'] ?? '').toString().trim();
       final createdByName = [
@@ -2611,9 +2717,15 @@ class FirebaseService {
       if (paymentStatus != null && paymentStatus.isNotEmpty)
         'paymentStatus': paymentStatus,
     };
+    final viewerProfile = await _requireStaffOrAdmin();
+    eateryId = await _requireCurrentEateryId();
+    await StaffShiftGate.requireOpenShiftForStaff(
+      db: _firestore,
+      eateryId: eateryId,
+      uid: _auth.currentUser?.uid ?? '',
+      role: (viewerProfile['role'] ?? '').toString(),
+    );
     try {
-      await _requireStaffOrAdmin();
-      eateryId = await _requireCurrentEateryId();
       final orderRef =
           _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
       final inventory = await _loadInventoryForDeduction(eateryId);
@@ -3505,24 +3617,29 @@ class FirebaseService {
     return getOrders(startDate: startOfDay, endDate: endOfDay);
   }
 
-  static Stream<List<Map<String, dynamic>>> getTodayOrdersStream() async* {
-    final now = DateTime.now();
-    final startOfDay = DateTime(now.year, now.month, now.day);
-
+  /// Polls today's orders once a minute instead of holding a realtime
+  /// `.snapshots()` listener. Each document write would otherwise re-read the
+  /// whole day's query, which burns the Firestore quota during service.
+  static Stream<List<Map<String, dynamic>>> getTodayOrdersStream({
+    Duration interval = const Duration(seconds: 60),
+  }) async* {
     final eateryId = await _requireCurrentEateryId();
 
-    yield* _eaterySubcollection(eateryId, ordersCollection)
-        .where('createdAt',
-            isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-        .orderBy('createdAt', descending: true)
-        .snapshots()
-        .map((snapshot) {
-      return snapshot.docs.map((doc) {
+    while (true) {
+      final now = DateTime.now();
+      final startOfDay = DateTime(now.year, now.month, now.day);
+      final snapshot = await _eaterySubcollection(eateryId, ordersCollection)
+          .where('createdAt',
+              isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
+          .orderBy('createdAt', descending: true)
+          .get();
+      yield snapshot.docs.map((doc) {
         final Map<String, dynamic> result = {'id': doc.id};
         result.addAll(doc.data());
         return result;
       }).toList();
-    });
+      await Future<void>.delayed(interval);
+    }
   }
 
   // Inventory methods

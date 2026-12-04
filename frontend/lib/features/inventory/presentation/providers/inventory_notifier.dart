@@ -120,6 +120,13 @@ class InventoryNotifier extends ChangeNotifier {
     notifyListeners();
   }
 
+  void removeItemFromState(String itemId) {
+    final items =
+        _state.items.where((existing) => existing.id != itemId).toList();
+    _state = _state.copyWith(items: items);
+    notifyListeners();
+  }
+
   Future<void> applyPurchase(PurchaseReceipt receipt) async {
     try {
       await _repo.applyPurchase(receipt);

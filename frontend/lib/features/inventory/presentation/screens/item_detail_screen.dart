@@ -17,6 +17,7 @@ import '../widgets/adjustment_dialog.dart';
 class ItemDetailScreen extends StatefulWidget {
   final InventoryItem item;
   final ValueChanged<InventoryItem>? onItemUpdated;
+  final ValueChanged<String>? onItemDeleted;
   final Future<void> Function(StockAdjustment adjustment)? onAdjustStock;
   final String? performedBy;
 
@@ -24,6 +25,7 @@ class ItemDetailScreen extends StatefulWidget {
     Key? key,
     required this.item,
     this.onItemUpdated,
+    this.onItemDeleted,
     this.onAdjustStock,
     this.performedBy,
   }) : super(key: key);
@@ -96,11 +98,13 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   }
 
   Future<void> _openEdit() async {
+    var wasDeleted = false;
     final updated = await showDialog<InventoryItem>(
       context: context,
       builder: (_) => AddItemDialog(
         initialItem: _item,
         performedBy: widget.performedBy,
+        onItemDeleted: () => wasDeleted = true,
         onAdjustStock: (adjustment) async {
           await widget.onAdjustStock?.call(adjustment);
           await _loadDetails();
@@ -108,7 +112,13 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
         },
       ),
     );
-    if (updated == null || !mounted) return;
+    if (!mounted) return;
+    if (wasDeleted) {
+      widget.onItemDeleted?.call(_item.id);
+      Navigator.of(context).pop();
+      return;
+    }
+    if (updated == null) return;
     setState(() => _item = updated);
     widget.onItemUpdated?.call(updated);
     await _loadDetails();

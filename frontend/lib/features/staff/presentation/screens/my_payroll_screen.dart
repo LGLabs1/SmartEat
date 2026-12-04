@@ -147,7 +147,7 @@ class _PayoutHistory extends StatelessWidget {
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({required this.summary});
 
-  final ({double advances, double paid, int count}) summary;
+  final ({double paid, int count}) summary;
 
   @override
   Widget build(BuildContext context) {

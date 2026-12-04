@@ -155,13 +155,13 @@ void main() {
     });
 
     test(
-        'attendanceNeedsReview is true for open or flagged missing-time records',
+        'attendanceNeedsReview is false for open shifts and true for flagged missing-time records',
         () {
       expect(
         attendanceNeedsReview({
           'timeIn': '2026-01-05T08:00:00',
         }),
-        isTrue,
+        isFalse,
       );
       expect(
         attendanceNeedsReview({
@@ -307,7 +307,7 @@ void main() {
 
       expect(summary.onShift, 2);
       expect(summary.completed, 2);
-      expect(summary.needsReview, 2);
+      expect(summary.needsReview, 1);
       expect(summary.missing, 0);
     });
   });

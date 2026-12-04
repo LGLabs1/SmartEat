@@ -11,7 +11,7 @@ import 'firebase_service.dart';
 /// OPTIMIZATION: results are cached for [_cacheTtl] and concurrent callers
 /// share a single in-flight build.
 class BusinessContextBuilder {
-  static const Duration _cacheTtl = Duration(minutes: 5);
+  static const Duration _cacheTtl = Duration(minutes: 10);
 
   static final Map<String, BusinessContext> _cache = {};
   static final Map<String, DateTime> _cachedAt = {};
@@ -42,6 +42,8 @@ class BusinessContextBuilder {
   }
 
   static void invalidate({String? eateryId}) {
+    // Writes already call this helper; keep the analytics snapshot in sync too.
+    AnalyticsService.invalidateModel(eateryId: eateryId);
     if (eateryId == null) {
       _cache.clear();
       _cachedAt.clear();
@@ -63,12 +65,14 @@ class BusinessContextBuilder {
       final monthStart = BusinessKpis.startOfMonth(now);
       final monthEnd =
           BusinessKpis.endOfDay(DateTime(now.year, now.month + 1, 0));
-      final yearStart = BusinessKpis.startOfYear(now);
       final weekStart = BusinessKpis.startOfWeek(now);
       final todayStart = BusinessKpis.startOfDay(now);
       final yesterdayStart = todayStart.subtract(const Duration(days: 1));
       final yesterdayEnd = todayStart.subtract(const Duration(milliseconds: 1));
-      final rangeStart = now.subtract(const Duration(days: 400));
+      // Sage reports on the recent window only (about a quarter), which avoids
+      // pulling a full year of orders on every context build.
+      final rangeStart = BusinessKpis.startOfDay(
+          now.subtract(const Duration(days: 90)));
       final rangeEnd = BusinessKpis.endOfDay(now);
 
       final results = await Future.wait([
@@ -102,7 +106,6 @@ class BusinessContextBuilder {
         _safeApi(ApiService.getInventoryItems()), // 26
         _safeApi(ApiService.getDamagedItems()), // 27
         _safeApi(ApiService.getStockMovements()), // 28
-        _safeApi(ApiService.getOrdersForecast(days: 7)), // 29
       ]);
 
       final rev = results[0];
@@ -134,11 +137,9 @@ class BusinessContextBuilder {
       final inventoryItems = _asList(results[26]);
       final damagedItems = _asList(results[27]);
       final stockMovements = _asList(results[28]);
-      final forecastData = _asList(results[29]['forecast'] ?? results[29]);
-      final salesForecast =
-          (forecastData.isNotEmpty ? forecastData : _list(forecast['forecast']))
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
+      final salesForecast = _list(forecast['forecast'])
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
 
       final todayKpi = BusinessKpis.summarizeOrders(orders,
           start: todayStart, end: rangeEnd);
@@ -148,8 +149,8 @@ class BusinessContextBuilder {
           BusinessKpis.summarizeOrders(orders, start: weekStart, end: rangeEnd);
       final monthKpi = BusinessKpis.summarizeOrders(orders,
           start: monthStart, end: monthEnd);
-      final yearKpi =
-          BusinessKpis.summarizeOrders(orders, start: yearStart, end: rangeEnd);
+      final quarterKpi =
+          BusinessKpis.summarizeOrders(orders, start: rangeStart, end: rangeEnd);
       final revenueGrowth = BusinessKpis.monthOverMonthRevenue(orders, now);
       final expenseGrowth = BusinessKpis.expenseGrowth(
         expenses,
@@ -344,12 +345,12 @@ class BusinessContextBuilder {
           'aov': weekKpi.averageOrderValue,
         },
         yearlyPeriodSummary: {
-          'label': 'Yearly/YTD',
-          'revenue': yearKpi.netSales,
-          'grossSales': yearKpi.grossSales,
-          'discounts': yearKpi.discounts,
-          'orders': yearKpi.ordersCount,
-          'aov': yearKpi.averageOrderValue,
+          'label': 'Last 90 days',
+          'revenue': quarterKpi.netSales,
+          'grossSales': quarterKpi.grossSales,
+          'discounts': quarterKpi.discounts,
+          'orders': quarterKpi.ordersCount,
+          'aov': quarterKpi.averageOrderValue,
         },
       );
     } catch (e) {

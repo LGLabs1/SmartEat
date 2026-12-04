@@ -199,6 +199,7 @@ class _InventoryFeatureScreenState extends State<InventoryFeatureScreen> {
                   if (!mounted) return;
                   notifier.updateItemInState(updated);
                 },
+                onItemDeleted: notifier.removeItemFromState,
               ),
             ),
           );

@@ -52,27 +52,36 @@ class NotificationTriggerManager {
     _periodicCheckTimer = null;
   }
 
+  bool _isRunningChecks = false;
+
   /// Run all notification checks
   Future<void> _runAllChecks() async {
-    final profile = await _loadCurrentProfile();
-    final isAdmin = _profileIsAdmin(profile);
+    // Never let a slow check stack up on top of the next timer tick.
+    if (_isRunningChecks) return;
+    _isRunningChecks = true;
+    try {
+      final profile = await _loadCurrentProfile();
+      final isAdmin = _profileIsAdmin(profile);
 
-    await Future.wait([
-      _checkPendingOrders(),
-      if (isAdmin) _checkLowStock(),
-      if (isAdmin) _checkUpcomingBills(),
-    ]);
-    try {
-      await _checkAttendanceReminders(profile);
-    } catch (_) {}
-    // SMS app-open catch-up (independent of local notification settings)
-    try {
-      await _checkSmsDailyCatchUp();
-    } catch (_) {}
-    // In-app pending staff approval feed (independent of local settings)
-    try {
-      await _checkPendingStaffApprovals();
-    } catch (_) {}
+      await Future.wait([
+        _checkPendingOrders(),
+        if (isAdmin) _checkLowStock(),
+        if (isAdmin) _checkUpcomingBills(),
+      ]);
+      try {
+        await _checkAttendanceReminders(profile);
+      } catch (_) {}
+      // SMS app-open catch-up (independent of local notification settings)
+      try {
+        await _checkSmsDailyCatchUp();
+      } catch (_) {}
+      // In-app pending staff approval feed (independent of local settings)
+      try {
+        await _checkPendingStaffApprovals();
+      } catch (_) {}
+    } finally {
+      _isRunningChecks = false;
+    }
   }
 
   Future<Map<String, dynamic>?> _loadCurrentProfile() async {
@@ -150,7 +159,7 @@ class NotificationTriggerManager {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
     final data = profile ?? await _loadCurrentProfile();
-    if (data == null) return;
+    if (data == null || !_profileIsAdmin(data)) return;
     final eateryId = (data['eateryId'] ?? '').toString().trim();
     if (eateryId.isEmpty) return;
 
@@ -482,9 +491,11 @@ class NotificationTriggerManager {
     _lastNotifications[lastCheckKey] = now;
   }
 
-  /// Check for pending orders and notify (mainly for admin/staff)
+  /// Check for pending orders and notify admins only.
   Future<void> _checkPendingOrders() async {
     if (!_notificationService.orderAlertsEnabled) return;
+    final profile = await _loadCurrentProfile();
+    if (!_profileIsAdmin(profile)) return;
 
     try {
       final response = await ApiService.getTodayOrders();

@@ -106,11 +106,6 @@ void main() {
         720,
       );
     });
-
-    test('net pay clamps at zero', () {
-      expect(computeNetPay(gross: 1000, advances: 250), 750);
-      expect(computeNetPay(gross: 100, advances: 250), 0);
-    });
   });
 
   group('auto-mark dates', () {
@@ -275,7 +270,7 @@ void main() {
   });
 
   group('staffPayoutSummary', () {
-    test('separates weekly payouts from advances', () {
+    test('ignores legacy advance records', () {
       final summary = staffPayoutSummary([
         {'amount': 1000, 'type': 'weekly'},
         {'amount': 250, 'type': 'advance'},
@@ -283,8 +278,7 @@ void main() {
         {'amount': 100.5, 'type': 'advance'},
       ]);
       expect(summary.paid, 1800);
-      expect(summary.advances, 350.5);
-      expect(summary.count, 4);
+      expect(summary.count, 2);
     });
 
     test('missing type counts as a weekly payout', () {
@@ -292,7 +286,7 @@ void main() {
         {'amount': 500},
       ]);
       expect(summary.paid, 500);
-      expect(summary.advances, 0);
+      expect(summary.count, 1);
     });
 
     test('ignores non-numeric amounts but still counts records', () {
@@ -307,7 +301,6 @@ void main() {
     test('empty history is all zeros', () {
       final summary = staffPayoutSummary(const []);
       expect(summary.paid, 0);
-      expect(summary.advances, 0);
       expect(summary.count, 0);
     });
   });

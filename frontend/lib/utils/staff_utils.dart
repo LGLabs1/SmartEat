@@ -83,12 +83,6 @@ double computeGrossPay({
   return (dailyRate * fullDays) + (half * halfDays);
 }
 
-/// Net pay never goes negative; advances beyond gross are clamped to zero.
-double computeNetPay({required double gross, required double advances}) {
-  final net = gross - advances;
-  return net < 0 ? 0 : net;
-}
-
 DateTime staffDateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
 /// `yyyy-MM-dd` key used by attendance and payroll documents.
@@ -164,28 +158,25 @@ String staffInitials(String name) {
   return '$first$last'.toUpperCase();
 }
 
-/// Totals from a staff member's payout history.
+/// Totals from a staff member's weekly payout history.
 ///
 /// Payouts without a `type` are treated as weekly payouts for backwards
-/// compatibility with records created before the field existed.
-({double paid, double advances, int count}) staffPayoutSummary(
+/// compatibility with records created before the field existed. Legacy advance
+/// records are ignored.
+({double paid, int count}) staffPayoutSummary(
   Iterable<Map<String, dynamic>> payouts,
 ) {
   var paid = 0.0;
-  var advances = 0.0;
   var count = 0;
   for (final payout in payouts) {
     final raw = payout['amount'];
     final amount = raw is num ? raw.toDouble() : 0.0;
     final type = (payout['type'] ?? 'weekly').toString().trim().toLowerCase();
-    if (type == 'advance') {
-      advances += amount;
-    } else {
-      paid += amount;
-    }
+    if (type == 'advance') continue;
+    paid += amount;
     count++;
   }
-  return (paid: paid, advances: advances, count: count);
+  return (paid: paid, count: count);
 }
 
 double _positiveStaffMealValue(dynamic value) {

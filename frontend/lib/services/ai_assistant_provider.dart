@@ -19,7 +19,7 @@ import 'briefing_history.dart';
 import 'briefing_history_service.dart';
 
 class AIAssistantProvider extends ChangeNotifier {
-  static const Duration _sageStreamTimeout = Duration(seconds: 240);
+  static const Duration _sageStreamTimeout = Duration(seconds: 75);
 
   // ── UI panel state ───────────────────────────────────────────────────────
   bool _isExpanded = false;
@@ -183,13 +183,11 @@ class AIAssistantProvider extends ChangeNotifier {
         FirebaseAuth.instance.authStateChanges().listen((user) async {
       await _syncScope();
       if (user != null) {
-        await refreshData();
         await refreshBriefingHistory();
       }
     });
 
     if (FirebaseAuth.instance.currentUser != null) {
-      await refreshData();
       await refreshBriefingHistory();
     }
   }
@@ -223,7 +221,12 @@ class AIAssistantProvider extends ChangeNotifier {
 
   void _startRefreshTimer() {
     _refreshTimer ??=
-        Timer.periodic(const Duration(minutes: 10), (_) => refreshData());
+        Timer.periodic(const Duration(minutes: 30), (_) => refreshData());
+    // Build the business context lazily the first time Sage is opened rather
+    // than on every login, and refresh only while the panel is visible.
+    if (_businessContext == null && !_loadingContext) {
+      refreshData();
+    }
   }
 
   void _stopRefreshTimer() {

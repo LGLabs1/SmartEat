@@ -169,7 +169,7 @@ class StaffPaymentHistoryDialog extends StatelessWidget {
 class _SummaryCard extends StatelessWidget {
   const _SummaryCard({required this.summary, required this.fmt});
 
-  final ({double advances, double paid, int count}) summary;
+  final ({double paid, int count}) summary;
   final FinanceFormat fmt;
 
   @override

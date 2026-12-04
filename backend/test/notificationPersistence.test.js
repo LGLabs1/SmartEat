@@ -115,7 +115,7 @@ test('notification writer stores role metadata and is idempotent', async () => {
   assert.equal(created.length, 1);
 });
 
-test('notification sync always creates a permanent history record', async () => {
+test('notification sync does not create a history-active record', async () => {
   const created = [];
   let maxWhereClauses = 0;
   const dbStub = {
@@ -172,15 +172,13 @@ test('notification sync always creates a permanent history record', async () => 
   const service = loadService(dbStub);
   const result = await service.syncSystemNotifications({ eateryId: 'eatery-a' });
 
-  assert.equal(result.total, 1);
-  assert.equal(result.created, 1);
+  assert.equal(result.total, 0);
+  assert.equal(result.created, 0);
   assert.equal(maxWhereClauses, 1);
-  assert.equal(created[0].payload.type, 'system');
-  assert.equal(created[0].payload.title, 'Notification history is active');
-  assert.deepEqual(created[0].payload.allowedRoles, ['all', 'staff', 'admin', 'manager']);
+  assert.equal(created.length, 0);
 });
 
-test('notification list hides admin-only records from staff and serializes timestamps', async () => {
+test('staff only see order-created records while admins see all', async () => {
   const docs = [
     {
       id: 'admin-doc',
@@ -204,6 +202,18 @@ test('notification list hides admin-only records from staff and serializes times
         audience: 'staff',
         allowedRoles: ['staff', 'admin', 'manager'],
         createdAt: { toMillis: () => Date.parse('2026-11-22T00:00:00.000Z') },
+      }),
+    },
+    {
+      id: 'order-created-doc',
+      data: () => ({
+        eateryId: 'eatery-a',
+        title: 'New order',
+        body: 'Order created',
+        type: 'order_created',
+        audience: 'all',
+        allowedRoles: ['all', 'staff', 'admin', 'manager'],
+        createdAt: { toMillis: () => Date.parse('2026-11-21T00:00:00.000Z') },
       }),
     },
   ];
@@ -237,15 +247,15 @@ test('notification list hides admin-only records from staff and serializes times
     role: 'staff',
   });
   assert.equal(staff.items.length, 1);
-  assert.equal(staff.items[0].id, 'staff-doc');
-  assert.equal(staff.items[0].createdAt, '2026-11-22T00:00:00.000Z');
+  assert.equal(staff.items[0].id, 'order-created-doc');
+  assert.equal(staff.items[0].createdAt, '2026-11-21T00:00:00.000Z');
 
   const admin = await service.listSystemNotifications({
     eateryId: 'eatery-a',
     uid: 'u1',
     role: 'admin',
   });
-  assert.equal(admin.items.length, 2);
+  assert.equal(admin.items.length, 3);
 });
 
 test('mark read stores a per-user read marker', async () => {
@@ -254,9 +264,9 @@ test('mark read stores a per-user read marker', async () => {
     exists: true,
     data: () => ({
       eateryId: 'eatery-a',
-      title: 'Reminder',
+      title: 'New order',
       body: 'Read me',
-      type: 'general',
+      type: 'order_created',
       audience: 'all',
       allowedRoles: ['all', 'staff', 'admin', 'manager'],
     }),

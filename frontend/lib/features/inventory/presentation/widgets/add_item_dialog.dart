@@ -11,6 +11,8 @@ class AddItemDialog extends StatefulWidget {
   final InventoryItem? initialItem;
   final Future<InventoryItem?> Function(StockAdjustment adjustment)?
       onAdjustStock;
+  final Future<void> Function(InventoryItem item)? onDeleteItem;
+  final VoidCallback? onItemDeleted;
   final String? performedBy;
 
   const AddItemDialog({
@@ -18,6 +20,8 @@ class AddItemDialog extends StatefulWidget {
     this.initialCategory,
     this.initialItem,
     this.onAdjustStock,
+    this.onDeleteItem,
+    this.onItemDeleted,
     this.performedBy,
   }) : super(key: key);
 
@@ -217,6 +221,54 @@ class _AddItemDialogState extends State<AddItemDialog> {
     }
   }
 
+  Future<void> _deleteItem() async {
+    final item = widget.initialItem;
+    if (item == null) return;
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete inventory item?'),
+        content: Text(
+          'Delete "${item.name}"? This cannot be undone. Recipes using this '
+          'item may need to be updated.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true || !mounted) return;
+
+    setState(() => _isLoading = true);
+    try {
+      if (widget.onDeleteItem != null) {
+        await widget.onDeleteItem!(item);
+      } else {
+        await ApiService.deleteInventoryItem(item.id);
+      }
+      if (!mounted) return;
+      widget.onItemDeleted?.call();
+      Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to delete item: $e')),
+      );
+    }
+  }
+
   InputDecoration _dec(String label,
       {String? helper, String? prefix, Widget? suffixIcon}) {
     return InputDecoration(
@@ -324,7 +376,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
                     IconButton(
                       tooltip: 'Close',
                       icon: const Icon(Icons.close, color: Colors.white),
-                      onPressed: () => Navigator.of(context).pop(),
+                      onPressed:
+                          _isLoading ? null : () => Navigator.of(context).pop(),
                     ),
                   ],
                 ),
@@ -567,8 +620,17 @@ class _AddItemDialogState extends State<AddItemDialog> {
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
+                    if (isEdit)
+                      TextButton.icon(
+                        onPressed: _isLoading ? null : _deleteItem,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Theme.of(context).colorScheme.error,
+                        ),
+                        icon: const Icon(Icons.delete_outline),
+                        label: const Text('Delete Item'),
+                      ),
+                    const Spacer(),
                     OutlinedButton.icon(
                       onPressed:
                           _isLoading ? null : () => Navigator.of(context).pop(),
