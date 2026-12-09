@@ -34,19 +34,20 @@ void main() {
     expect(source, isNot(contains("type == 'advance'")));
   });
 
-  test('payroll tab only records weekly payouts', () {
+  test('payroll tab records daily payouts with history filters', () {
     final tab = _readSource('lib/features/staff/widgets/payroll_tab.dart');
     final service = _readSource('lib/features/staff/data/staff_service.dart');
     final management = _readSource('lib/screens/staff_management_screen.dart');
 
     expect(tab, isNot(contains('Advance')));
     expect(tab, isNot(contains('computeNetPay')));
-    expect(tab, contains("if (type == 'advance') continue;"));
-    expect(tab, contains('constraints.maxWidth < 520'));
-    expect(tab, contains('attendanceIsCompletedShift(a)'));
-    expect(tab, contains(r'payroll-completed-shifts-$uid'));
-    expect(service, contains("'type': 'weekly'"));
-    expect(service, isNot(contains("type == 'weekly'")));
+    expect(tab, contains("type != 'advance'"));
+    expect(tab, contains('Unpaid full days'));
+    expect(tab, contains('History'));
+    expect(tab, contains('payroll-history-'));
+    expect(service, contains("'type': 'daily'"));
+    expect(service, contains('recordDailyPayout'));
+    expect(management, contains('recordDailyPayout'));
     expect(management, isNot(contains('Record advance')));
   });
 
@@ -82,7 +83,7 @@ void main() {
     expect(source, contains("label: 'POS',"));
     expect(source, contains("label: 'Orders',"));
     expect(source, contains("label: 'Menu',"));
-    expect(source, contains("label: 'Staff meal',"));
+    expect(source, isNot(contains("label: 'Staff meal',")));
     expect(source, contains("label: 'My payroll',"));
     expect(source, isNot(contains('_tabWidgetCache')));
     expect(source, contains('isAdminUser(profile)'));

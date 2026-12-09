@@ -344,7 +344,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                 const LinearProgressIndicator(minHeight: 2),
               Expanded(
                 child: _isLoading && !_hasLoaded
-                    ? const SkeletonRecipeList()
+                    ? const SkeletonRecipeEditor()
                     : Form(
                         key: _formKey,
                         child: LayoutBuilder(

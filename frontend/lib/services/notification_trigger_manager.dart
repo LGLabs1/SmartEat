@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'notification_service.dart';
+import '../features/staff/data/staff_service.dart';
 import '../services/api_service.dart';
 import '../utils/attendance_utils.dart';
 import 'attendance_settings_service.dart';
@@ -152,14 +153,15 @@ class NotificationTriggerManager {
   }
 
   /// Reminds the signed-in user to time in at their scheduled start and to
-  /// time out after a full shift. Each reminder is deduped per user per day.
+  /// time out shortly before a full shift ends. Each reminder is deduped per
+  /// user per day.
   Future<void> _checkAttendanceReminders([
     Map<String, dynamic>? profile,
   ]) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
     final data = profile ?? await _loadCurrentProfile();
-    if (data == null || !_profileIsAdmin(data)) return;
+    if (data == null) return;
     final eateryId = (data['eateryId'] ?? '').toString().trim();
     if (eateryId.isEmpty) return;
 
@@ -209,14 +211,26 @@ class NotificationTriggerManager {
         final startedAt = attendanceAsDateTime(timeIn);
         if (startedAt != null) {
           final elapsed = now.difference(startedAt);
-          final fullShift = Duration(
-            minutes: (settings.fullDayHours * 60).round(),
+          final fullDayHours = await StaffService.resolveFullDayHours(
+            eateryId: eateryId,
+            uid: user.uid,
+            settings: settings,
           );
-          if (!elapsed.isNegative && elapsed >= fullShift) {
+          final fullShift = Duration(
+            minutes: (fullDayHours * 60).round(),
+          );
+          const remindBefore = Duration(minutes: 15);
+          final remindAt = fullShift > remindBefore
+              ? fullShift - remindBefore
+              : Duration.zero;
+          if (!elapsed.isNegative && elapsed >= remindAt) {
+            final remaining = fullShift - elapsed;
+            final body = remaining > Duration.zero
+                ? 'Your shift ends in ${formatAttendanceDuration(remaining)}. Remember to Time Out when you finish.'
+                : 'You have been on shift for ${formatAttendanceDuration(elapsed)}. Remember to Time Out when you finish.';
             await _notificationService.showNotification(
               title: 'Time Out Reminder',
-              body:
-                  'You have been on shift for ${formatAttendanceDuration(elapsed)}. Remember to Time Out when you finish.',
+              body: body,
               payload: 'attendance',
               type: 'attendance',
               source: 'attendance',

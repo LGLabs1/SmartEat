@@ -798,8 +798,8 @@ class SkeletonDashboard extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final crossAxisCount = width >= 1100 ? 4 : (width >= 300 ? 3 : 2);
-        final aspectRatio = crossAxisCount == 4 ? 2.6 : 1.45;
+        final crossAxisCount = 3;
+        final aspectRatio = width >= 900 ? 2.6 : 1.45;
         final wide = width >= 900;
 
         final financeAndStock = _skeletonPanel(
@@ -860,22 +860,20 @@ class SkeletonFinance extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final columns = width >= 1100 ? 4 : (width >= 300 ? 3 : 2);
-        final wide = width >= 900;
 
         final pnl = _skeletonPanel(
           key: const Key('skeleton-finance-pnl'),
-          height: 190,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _skeletonPanelHeader(lineWidth: 150),
               const SizedBox(height: 14),
-              Expanded(child: _skeletonMetricTiles(9)),
+              _skeletonMetricTiles(9, width: width < 600 ? 138 : 180),
             ],
           ),
         );
         final margin = _skeletonPanel(
-          height: 180,
+          key: const Key('skeleton-finance-margin'),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -883,15 +881,28 @@ class SkeletonFinance extends StatelessWidget {
               const SizedBox(height: 12),
               const SkeletonLine(width: double.infinity, height: 10),
               const SizedBox(height: 12),
-              Expanded(child: _skeletonMetricTiles(4)),
+              _skeletonMetricTiles(4, width: width < 600 ? 138 : 180),
+            ],
+          ),
+        );
+        final profit = _skeletonPanel(
+          key: const Key('skeleton-finance-profit'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _skeletonPanelHeader(lineWidth: 150),
+              const SizedBox(height: 12),
+              _skeletonRows(4, dense: true),
             ],
           ),
         );
         final cashflow = _skeletonPanel(
+          key: const Key('skeleton-finance-cashflow'),
           height: 260,
           child: _skeletonChart(height: 150),
         );
         final category = _skeletonPanel(
+          key: const Key('skeleton-finance-category'),
           height: 260,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,8 +917,16 @@ class SkeletonFinance extends StatelessWidget {
             ],
           ),
         );
-        final bills = _skeletonPanel(height: 260, child: _skeletonRows(5));
-        final expenses = _skeletonPanel(height: 280, child: _skeletonRows(6));
+        final bills = _skeletonPanel(
+          key: const Key('skeleton-finance-bills'),
+          height: 260,
+          child: _skeletonRows(5),
+        );
+        final expenses = _skeletonPanel(
+          key: const Key('skeleton-finance-expenses'),
+          height: 280,
+          child: _skeletonRows(6),
+        );
 
         return ShimmerLoading(
           child: ListView(
@@ -924,15 +943,15 @@ class SkeletonFinance extends StatelessWidget {
               const SizedBox(height: 16),
               margin,
               const SizedBox(height: 16),
-              wide
-                  ? _skeletonSideBySide(cashflow, category)
-                  : _skeletonStacked(cashflow, category),
+              profit,
               const SizedBox(height: 16),
-              wide
-                  ? _skeletonSideBySide(bills, expenses)
-                  : _skeletonStacked(bills, expenses),
+              cashflow,
               const SizedBox(height: 16),
-              _skeletonPanel(height: 220, child: _skeletonRows(4)),
+              category,
+              const SizedBox(height: 16),
+              bills,
+              const SizedBox(height: 16),
+              expenses,
             ],
           ),
         );
@@ -1095,10 +1114,32 @@ class SkeletonMenu extends StatelessWidget {
 }
 
 class SkeletonOrders extends StatelessWidget {
-  const SkeletonOrders({super.key});
+  const SkeletonOrders({
+    super.key,
+    this.history = false,
+    this.compact = false,
+  });
+
+  final bool history;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    if (compact) {
+      return ShimmerLoading(
+        child: Column(
+          key: const Key('skeleton-orders-incomplete'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _skeletonPanelHeader(lineWidth: 140),
+            const SizedBox(height: 12),
+            _skeletonListRow(avatar: 32, trailingWidth: 60),
+            _skeletonListRow(avatar: 32, trailingWidth: 60),
+          ],
+        ),
+      );
+    }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = constraints.maxWidth >= 900 ? 4 : 2;
@@ -1106,23 +1147,36 @@ class SkeletonOrders extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
-              SkeletonBlock(
-                width: double.infinity,
-                height: 42,
-                borderRadius: 12,
-              ),
-              const SizedBox(height: 16),
+              if (history) ...[
+                _skeletonPanel(
+                  key: const Key('skeleton-orders-range'),
+                  height: 48,
+                  child: Row(
+                    children: [
+                      const SkeletonCircle(diameter: 18),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: SkeletonLine(width: double.infinity, height: 12),
+                      ),
+                      SkeletonLine(width: 88, height: 22),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+              ],
               _skeletonKpiGrid(
                 key: const Key('skeleton-orders-kpis'),
                 count: 4,
                 crossAxisCount: columns,
                 childAspectRatio: 1.7,
               ),
-              const SizedBox(height: 16),
-              _skeletonSearchBar(),
-              const SizedBox(height: 12),
-              _skeletonChipStrip(
-                  key: const Key('skeleton-orders-filters'), count: 5),
+              if (!history) ...[
+                const SizedBox(height: 16),
+                _skeletonSearchBar(),
+                const SizedBox(height: 12),
+                _skeletonChipStrip(
+                    key: const Key('skeleton-orders-filters'), count: 5),
+              ],
               const SizedBox(height: 16),
               _skeletonPanel(
                 key: const Key('skeleton-orders-list'),
@@ -1136,20 +1190,6 @@ class SkeletonOrders extends StatelessWidget {
                       5,
                       (_) => _skeletonListRow(avatar: 36, trailingWidth: 72),
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              _skeletonPanel(
-                key: const Key('skeleton-orders-incomplete'),
-                height: 220,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _skeletonPanelHeader(lineWidth: 140),
-                    const SizedBox(height: 12),
-                    _skeletonListRow(avatar: 32, trailingWidth: 60),
-                    _skeletonListRow(avatar: 32, trailingWidth: 60),
                   ],
                 ),
               ),
@@ -1170,7 +1210,6 @@ class SkeletonAnalytics extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final wide = width >= 800;
-        final summaryColumns = width >= 980 ? 4 : 2;
         final kpis = SizedBox(
           height: wide ? 72 : 128,
           child: wide
@@ -1240,41 +1279,46 @@ class SkeletonAnalytics extends StatelessWidget {
                       ],
                     ),
               const SizedBox(height: 16),
-              _skeletonKpiGrid(
-                key: const Key('skeleton-analytics-summary'),
-                count: 4,
-                crossAxisCount: summaryColumns,
-                childAspectRatio: 1.5,
-              ),
+              const SkeletonLine(width: 180, height: 16),
               const SizedBox(height: 16),
               _skeletonPanel(
                 key: const Key('skeleton-analytics-chart'),
-                height: 280,
-                child: _skeletonChart(height: 150),
+                height: 520,
+                child: _skeletonChart(height: 340),
               ),
               const SizedBox(height: 16),
-              wide
-                  ? _skeletonSideBySide(
-                      _skeletonPanel(
-                        height: 260,
-                        child: _skeletonRows(5, dense: true),
-                      ),
-                      _skeletonPanel(
-                        height: 260,
-                        child: _skeletonMetricTiles(4),
-                      ),
-                    )
-                  : _skeletonStacked(
-                      _skeletonPanel(
-                        height: 260,
-                        child: _skeletonRows(5, dense: true),
-                      ),
-                      _skeletonPanel(
-                        height: 240,
-                        child: _skeletonMetricTiles(4),
-                      ),
+              const SkeletonLine(width: 120, height: 14),
+              const SizedBox(height: 8),
+              ...List.generate(
+                6,
+                (_) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: SkeletonBlock(
+                    width: double.infinity,
+                    height: 64,
+                    borderRadius: 12,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SkeletonLine(width: double.infinity, height: 13),
+                              SizedBox(height: 6),
+                              SkeletonLine(width: 90, height: 10),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        SkeletonLine(width: 84, height: 14),
+                      ],
                     ),
-              const SizedBox(height: 32),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 24),
             ],
           ),
         );
@@ -1484,7 +1528,14 @@ class SkeletonProfile extends StatelessWidget {
 }
 
 class SkeletonSettings extends StatelessWidget {
-  const SkeletonSettings({super.key});
+  const SkeletonSettings({
+    super.key,
+    this.showIntro = false,
+    this.toggleCounts = const [3, 3, 3, 3, 3, 3],
+  });
+
+  final bool showIntro;
+  final List<int> toggleCounts;
 
   @override
   Widget build(BuildContext context) {
@@ -1493,43 +1544,47 @@ class SkeletonSettings extends StatelessWidget {
         key: const Key('skeleton-settings-list'),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          _skeletonPanel(
-            height: 100,
-            child: Row(
-              children: [
-                const SkeletonCircle(diameter: 56),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SkeletonLine(width: double.infinity, height: 15),
-                      const SizedBox(height: 10),
-                      SkeletonLine(width: 140, height: 11),
-                    ],
+          if (showIntro) ...[
+            _skeletonPanel(
+              key: const Key('skeleton-settings-intro'),
+              height: 100,
+              child: Row(
+                children: [
+                  const SkeletonCircle(diameter: 56),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        SkeletonLine(width: double.infinity, height: 15),
+                        const SizedBox(height: 10),
+                        SkeletonLine(width: 140, height: 11),
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          ...List.generate(8, (section) {
+          ],
+          ...List.generate(toggleCounts.length, (section) {
+            final count = toggleCounts[section] < 0 ? 0 : toggleCounts[section];
             return Padding(
-              padding: const EdgeInsets.only(top: 24),
+              padding:
+                  EdgeInsets.only(top: section == 0 && !showIntro ? 0 : 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SkeletonLine(width: 120 + (section % 3) * 30.0, height: 14),
                   const SizedBox(height: 12),
                   _skeletonPanel(
-                    height: 180,
+                    height: 24 + count * 48,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _skeletonToggleTile(),
-                        _skeletonToggleTile(),
-                        _skeletonToggleTile(),
-                      ],
+                      children: List.generate(
+                        count,
+                        (_) => _skeletonToggleTile(),
+                      ),
                     ),
                   ),
                 ],
@@ -1548,53 +1603,40 @@ class SkeletonNotifications extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ShimmerLoading(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            height: 52,
-            child: ListView.builder(
-              key: const Key('skeleton-notifications-filters'),
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: 4,
-              itemBuilder: (_, __) => Container(
-                width: 88,
-                height: 32,
-                margin: const EdgeInsets.only(right: 8),
-                child: SkeletonLine(width: double.infinity, height: 32),
-              ),
+      child: ListView.builder(
+        key: const Key('skeleton-notifications-list'),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        itemCount: 7,
+        itemBuilder: (_, __) => Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: SkeletonBlock(
+            width: double.infinity,
+            height: 84,
+            borderRadius: 14,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: _skeletonListRow(
+              avatar: 44,
+              trailingWidth: 40,
+              dense: true,
             ),
           ),
-          Expanded(
-            child: ListView.builder(
-              key: const Key('skeleton-notifications-list'),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              itemCount: 6,
-              itemBuilder: (_, __) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: SkeletonBlock(
-                  width: double.infinity,
-                  height: 84,
-                  borderRadius: 14,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: _skeletonListRow(
-                    avatar: 44,
-                    trailingWidth: 40,
-                    dense: true,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
 class SkeletonRecipeList extends StatelessWidget {
-  const SkeletonRecipeList({super.key});
+  const SkeletonRecipeList({
+    super.key,
+    this.showHero = true,
+    this.showSearch = true,
+    this.cardCount = 4,
+  });
+
+  final bool showHero;
+  final bool showSearch;
+  final int cardCount;
 
   @override
   Widget build(BuildContext context) {
@@ -1603,45 +1645,49 @@ class SkeletonRecipeList extends StatelessWidget {
         key: const Key('skeleton-recipes-list'),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
         children: [
-          _skeletonPanel(
-            key: const Key('skeleton-recipes-hero'),
-            height: 168,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const SkeletonCircle(diameter: 40),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SkeletonLine(width: double.infinity, height: 16),
-                          const SizedBox(height: 8),
-                          SkeletonLine(width: 130, height: 11),
-                        ],
+          if (showHero) ...[
+            _skeletonPanel(
+              key: const Key('skeleton-recipes-hero'),
+              height: 168,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const SkeletonCircle(diameter: 40),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SkeletonLine(width: double.infinity, height: 16),
+                            const SizedBox(height: 8),
+                            SkeletonLine(width: 130, height: 11),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: List.generate(
-                    3,
-                    (_) => SkeletonLine(width: 104, height: 32),
+                    ],
                   ),
-                ),
-              ],
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: List.generate(
+                      3,
+                      (_) => SkeletonLine(width: 104, height: 32),
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-          _skeletonSearchBar(),
-          const SizedBox(height: 14),
+            const SizedBox(height: 14),
+          ],
+          if (showSearch) ...[
+            _skeletonSearchBar(),
+            const SizedBox(height: 14),
+          ],
           ...List.generate(
-            4,
+            cardCount < 0 ? 0 : cardCount,
             (_) => Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: SkeletonBlock(
@@ -1694,97 +1740,273 @@ class SkeletonRecipeList extends StatelessWidget {
   }
 }
 
-Widget _skeletonReportBody() {
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      SkeletonBlock(
+class SkeletonRecipeEditor extends StatelessWidget {
+  const SkeletonRecipeEditor({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    Widget field({double height = 52}) {
+      return SkeletonBlock(
         width: double.infinity,
-        height: 52,
-        borderRadius: 12,
+        height: height,
+        borderRadius: 10,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
           children: [
-            const SkeletonCircle(diameter: 20),
+            const SkeletonCircle(diameter: 18),
             const SizedBox(width: 10),
-            const Expanded(
-                child: SkeletonLine(width: double.infinity, height: 14)),
-            SkeletonLine(width: 100, height: 24),
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SkeletonLine(width: 90, height: 9),
+                  const SizedBox(height: 6),
+                  SkeletonLine(width: double.infinity, height: 11),
+                ],
+              ),
+            ),
           ],
         ),
-      ),
-      const SizedBox(height: 16),
-      _skeletonPanel(height: 120, child: _skeletonRows(2)),
-      const SizedBox(height: 16),
-      LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 1100
-              ? 4
-              : constraints.maxWidth >= 300
-                  ? 3
-                  : 2;
-          return _skeletonKpiGrid(
-            key: const Key('skeleton-reports-kpis'),
-            count: 4,
-            crossAxisCount: columns,
-            childAspectRatio: 1.7,
-          );
-        },
-      ),
-      const SizedBox(height: 16),
-      _skeletonPanel(
-        key: const Key('skeleton-reports-pnl'),
-        height: 250,
+      );
+    }
+
+    Widget section({
+      required double height,
+      int fields = 3,
+      double fieldHeight = 52,
+    }) {
+      return _skeletonPanel(
+        height: height,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _skeletonPanelHeader(lineWidth: 150),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             ...List.generate(
-              7,
-              (_) => Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: SkeletonLine(width: double.infinity, height: 11),
+              fields,
+              (index) => Padding(
+                padding: EdgeInsets.only(bottom: index == fields - 1 ? 0 : 10),
+                child: field(height: fieldHeight),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 980;
+        return ShimmerLoading(
+          child: ListView(
+            key: const Key('skeleton-recipe-editor'),
+            padding: const EdgeInsets.all(16),
+            children: [
+              section(
+                height: 340,
+                fields: 4,
+                fieldHeight: 54,
+              ),
+              const SizedBox(height: 16),
+              wide
+                  ? _skeletonSideBySide(
+                      section(height: 260, fields: 3),
+                      section(height: 260, fields: 3),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        section(height: 260, fields: 3),
+                        const SizedBox(height: 16),
+                        section(height: 260, fields: 3),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    SkeletonLine(width: 72, height: 11),
-                  ],
-                ),
+              const SizedBox(height: 16),
+              section(height: 210, fields: 2),
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  Expanded(
+                    child: SkeletonLine(width: double.infinity, height: 44),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: SkeletonLine(width: double.infinity, height: 44),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+Widget _skeletonReportBody() {
+  Widget metricCard() {
+    return SkeletonBlock(
+      width: double.infinity,
+      height: 74,
+      borderRadius: 12,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Row(
+        children: [
+          SkeletonBlock(width: 34, height: 34, borderRadius: 8),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SkeletonLine(width: double.infinity, height: 12),
+                SizedBox(height: 7),
+                SkeletonLine(width: 170, height: 10),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SkeletonLine(width: 76, height: 14),
+        ],
+      ),
+    );
+  }
+
+  Widget statusPanel({Key? key, required double height}) {
+    return _skeletonPanel(
+      key: key,
+      height: height,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _skeletonPanelHeader(lineWidth: 140),
+          const SizedBox(height: 10),
+          const SkeletonLine(width: 220, height: 10),
+          const SizedBox(height: 12),
+          ...List.generate(
+            4,
+            (_) => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SkeletonLine(width: double.infinity, height: 11),
+                  ),
+                  SizedBox(width: 12),
+                  SkeletonLine(width: 76, height: 11),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Align(
+        alignment: Alignment.centerLeft,
+        child: SkeletonBlock(
+          key: const Key('skeleton-reports-period'),
+          width: 230,
+          height: 44,
+          borderRadius: 10,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(
+            children: [
+              const SkeletonCircle(diameter: 18),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: SkeletonLine(width: double.infinity, height: 12),
+              ),
+              SkeletonLine(width: 64, height: 20),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
+      _skeletonSectionTitle(width: 170),
+      const SizedBox(height: 8),
+      _skeletonPanel(
+        key: const Key('skeleton-reports-health'),
+        height: 118,
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _skeletonPanelHeader(lineWidth: 140),
+                  const SizedBox(height: 12),
+                  const SkeletonLine(width: double.infinity, height: 10),
+                  const SizedBox(height: 6),
+                  const SkeletonLine(width: 200, height: 10),
+                ],
+              ),
+            ),
+            const SizedBox(width: 16),
+            SkeletonBlock(width: 72, height: 72, borderRadius: 36),
+          ],
+        ),
+      ),
+      const SizedBox(height: 16),
+      Column(
+        key: const Key('skeleton-reports-metrics'),
+        children: [
+          metricCard(),
+          const SizedBox(height: 12),
+          metricCard(),
+          const SizedBox(height: 12),
+          metricCard(),
+          const SizedBox(height: 12),
+          metricCard(),
+        ],
+      ),
+      const SizedBox(height: 24),
+      _skeletonSectionTitle(width: 180),
+      const SizedBox(height: 8),
+      statusPanel(
+        key: const Key('skeleton-reports-stock'),
+        height: 210,
+      ),
+      const SizedBox(height: 12),
+      statusPanel(height: 190),
+      const SizedBox(height: 12),
+      statusPanel(height: 210),
+      const SizedBox(height: 24),
+      _skeletonSectionTitle(width: 230),
+      const SizedBox(height: 8),
+      _skeletonPanel(
+        key: const Key('skeleton-reports-usage'),
+        height: 300,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _skeletonPanelHeader(lineWidth: 190),
+            const SizedBox(height: 10),
+            const SkeletonLine(width: double.infinity, height: 10),
+            const SizedBox(height: 14),
+            ...List.generate(
+              5,
+              (_) => _skeletonListRow(
+                avatar: 26,
+                trailingWidth: 72,
+                dense: true,
               ),
             ),
           ],
         ),
       ),
-      const SizedBox(height: 16),
-      _skeletonPanel(
-        height: 180,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _skeletonPanelHeader(lineWidth: 170),
-            const SizedBox(height: 12),
-            Expanded(child: _skeletonMetricTiles(8)),
-          ],
-        ),
-      ),
-      const SizedBox(height: 16),
-      _skeletonPanel(height: 300, child: _skeletonRows(6, dense: true)),
-      const SizedBox(height: 16),
-      _skeletonPanel(
-        height: 260,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _skeletonPanelHeader(lineWidth: 130),
-            const SizedBox(height: 16),
-            Expanded(
-              child: Center(child: SkeletonCircle(diameter: 110)),
-            ),
-          ],
-        ),
-      ),
+      const SizedBox(height: 24),
+      _skeletonSectionTitle(width: 220),
+      const SizedBox(height: 8),
+      metricCard(),
+      const SizedBox(height: 12),
+      metricCard(),
       const SizedBox(height: 16),
       Row(
         children: [
@@ -1814,10 +2036,32 @@ class SkeletonReports extends StatelessWidget {
 }
 
 class SkeletonPayroll extends StatelessWidget {
-  const SkeletonPayroll({super.key});
+  const SkeletonPayroll({
+    super.key,
+    this.rowsOnly = false,
+  });
+
+  final bool rowsOnly;
 
   @override
   Widget build(BuildContext context) {
+    if (rowsOnly) {
+      return ShimmerLoading(
+        child: Column(
+          key: const Key('skeleton-payroll-rows'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: List.generate(
+            5,
+            (_) => _skeletonListRow(
+              avatar: 36,
+              trailingWidth: 80,
+              dense: true,
+            ),
+          ),
+        ),
+      );
+    }
+
     return ShimmerLoading(
       child: ListView(
         key: const Key('skeleton-payroll-list'),
@@ -1825,46 +2069,24 @@ class SkeletonPayroll extends StatelessWidget {
         children: [
           _skeletonPanel(
             key: const Key('skeleton-payroll-summary'),
-            height: 170,
+            height: 150,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _skeletonPanelHeader(lineWidth: 130),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SkeletonBlock(
-                        height: 64,
-                        borderRadius: 10,
-                        padding: const EdgeInsets.all(10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SkeletonLine(width: 80, height: 10),
-                            const SizedBox(height: 8),
-                            SkeletonLine(width: 100, height: 16),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: SkeletonBlock(
-                        height: 64,
-                        borderRadius: 10,
-                        padding: const EdgeInsets.all(10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SkeletonLine(width: 60, height: 10),
-                            const SizedBox(height: 8),
-                            SkeletonLine(width: 80, height: 16),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                SkeletonBlock(
+                  height: 64,
+                  borderRadius: 10,
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonLine(width: 80, height: 10),
+                      const SizedBox(height: 8),
+                      SkeletonLine(width: 120, height: 18),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -2255,11 +2477,32 @@ class SkeletonInventory extends StatelessWidget {
               key: const Key('skeleton-inventory-movements'),
               padding: const EdgeInsets.all(16),
               children: [
-                _skeletonSearchBar(),
+                _skeletonKpiGrid(
+                  key: const Key('skeleton-inventory-movement-kpis'),
+                  count: 4,
+                  crossAxisCount: columns,
+                  childAspectRatio: 1.9,
+                ),
                 const SizedBox(height: 16),
+                _skeletonSearchBar(),
+                const SizedBox(height: 12),
                 _skeletonChipStrip(
                     key: const Key('skeleton-inventory-movement-filters'),
                     count: 5),
+                const SizedBox(height: 12),
+                _skeletonPanel(
+                  height: 48,
+                  child: Row(
+                    children: [
+                      const SkeletonCircle(diameter: 18),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: SkeletonLine(width: double.infinity, height: 12),
+                      ),
+                      SkeletonLine(width: 96, height: 22),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 16),
                 _skeletonPanel(
                   height: 380,
@@ -2287,21 +2530,49 @@ class SkeletonInventory extends StatelessWidget {
               key: const Key('skeleton-inventory-purchases'),
               padding: const EdgeInsets.all(16),
               children: [
-                _skeletonSearchBar(),
-                const SizedBox(height: 16),
-                _skeletonPanel(
-                  height: 120,
-                  child: _skeletonRows(2),
+                _skeletonKpiGrid(
+                  key: const Key('skeleton-inventory-purchase-kpis'),
+                  count: 4,
+                  crossAxisCount: columns,
+                  childAspectRatio: 1.9,
                 ),
                 const SizedBox(height: 16),
+                _skeletonSearchBar(),
+                const SizedBox(height: 12),
+                _skeletonChipStrip(
+                  key: const Key('skeleton-inventory-purchase-filters'),
+                  count: 3,
+                  chipWidth: 150,
+                  height: 44,
+                ),
+                const SizedBox(height: 12),
+                _skeletonPanel(
+                  height: 90,
+                  child: Row(
+                    children: [
+                      SkeletonBlock(width: 38, height: 38, borderRadius: 8),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SkeletonLine(width: double.infinity, height: 12),
+                            SizedBox(height: 8),
+                            SkeletonLine(width: 220, height: 10),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 _skeletonPanel(
                   key: const Key('skeleton-inventory-purchase-rows'),
                   height: 380,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _skeletonPanelHeader(lineWidth: 140),
-                      const SizedBox(height: 12),
                       ...List.generate(
                         6,
                         (_) => _skeletonListRow(
@@ -2321,7 +2592,50 @@ class SkeletonInventory extends StatelessWidget {
               key: const Key('skeleton-inventory-adjustments'),
               padding: const EdgeInsets.all(16),
               children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonLine(width: 160, height: 18),
+                          SizedBox(height: 8),
+                          SkeletonLine(width: 120, height: 10),
+                        ],
+                      ),
+                    ),
+                    SkeletonLine(width: 120, height: 40),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _skeletonKpiGrid(
+                  key: const Key('skeleton-inventory-adjustment-kpis'),
+                  count: 4,
+                  crossAxisCount: columns,
+                  childAspectRatio: 1.9,
+                ),
+                const SizedBox(height: 12),
+                _skeletonPanel(
+                  height: 48,
+                  child: Row(
+                    children: [
+                      const SkeletonCircle(diameter: 18),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: SkeletonLine(width: double.infinity, height: 12),
+                      ),
+                      SkeletonLine(width: 96, height: 22),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 _skeletonSearchBar(),
+                const SizedBox(height: 12),
+                _skeletonChipStrip(
+                  key: const Key('skeleton-inventory-adjustment-filters'),
+                  count: 3,
+                  chipWidth: 110,
+                ),
                 const SizedBox(height: 16),
                 _skeletonPanel(
                   key: const Key('skeleton-inventory-adjustment-rows'),
@@ -2329,8 +2643,6 @@ class SkeletonInventory extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      _skeletonPanelHeader(lineWidth: 150),
-                      const SizedBox(height: 12),
                       ...List.generate(
                         7,
                         (_) => _skeletonListRow(

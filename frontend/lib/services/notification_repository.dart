@@ -50,6 +50,7 @@ class NotificationRepository {
     final payload = item['data'] is Map
         ? Map<String, dynamic>.from(item['data'] as Map)
         : <String, dynamic>{};
+    final visiblePayload = _withVisibilityMetadata(item, payload);
     return NotificationItem(
       id: (item['id'] ?? '').toString(),
       title: (item['title'] ?? 'Notification').toString(),
@@ -65,8 +66,8 @@ class NotificationRepository {
               .toString(),
       pinned: item['pinned'] == true,
       ignored: item['ignored'] == true,
-      details: _detailsFrom(payload),
-      data: payload,
+      details: _detailsFrom(visiblePayload),
+      data: visiblePayload,
     );
   }
 
@@ -74,6 +75,7 @@ class NotificationRepository {
     final payload = item['data'] is Map
         ? Map<String, dynamic>.from(item['data'] as Map)
         : <String, dynamic>{};
+    final visiblePayload = _withVisibilityMetadata(item, payload);
     final itemRoute = (item['route'] ?? '').toString();
     return NotificationItem(
       id: (item['id'] ?? '').toString(),
@@ -89,9 +91,27 @@ class NotificationRepository {
       ignoreKey: (item['ignoreKey'] ?? payload['ignoreKey'] ?? '').toString(),
       pinned: item['pinned'] == true,
       ignored: item['ignored'] == true,
-      details: _detailsFrom(payload),
-      data: payload,
+      details: _detailsFrom(visiblePayload),
+      data: visiblePayload,
     );
+  }
+
+  Map<String, dynamic> _withVisibilityMetadata(
+    Map<String, dynamic> item,
+    Map<String, dynamic> payload,
+  ) {
+    final enriched = Map<String, dynamic>.from(payload);
+    for (final key in const <String>[
+      'type',
+      'audience',
+      'allowedRoles',
+      'targetUids',
+      'dedupeKey',
+    ]) {
+      final value = item[key];
+      if (value != null) enriched[key] = value;
+    }
+    return enriched;
   }
 
   Map<String, dynamic> _toCache(NotificationItem item) => <String, dynamic>{

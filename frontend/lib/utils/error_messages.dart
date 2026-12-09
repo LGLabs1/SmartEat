@@ -460,6 +460,11 @@ final List<_ErrorPattern> _errorPatterns = [
     userMessage: 'Your session has expired. Please sign in again.',
   ),
   _ErrorPattern(
+    keywords: ['time in required'],
+    userMessage:
+        'You are not on duty. Time in from your Profile before creating or completing orders.',
+  ),
+  _ErrorPattern(
     keywords: ['transaction', 'concurrent'],
     userMessage:
         'Another operation is in progress. Please wait a moment and try again.',

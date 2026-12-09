@@ -138,8 +138,7 @@ class _PayablePaymentDialogState extends State<PayablePaymentDialog> {
                     return ActionChip(
                       label: Text(label),
                       onPressed: () {
-                        _amountController.text =
-                            entry.key.toStringAsFixed(2);
+                        _amountController.text = entry.key.toStringAsFixed(2);
                       },
                     );
                   }).toList(),

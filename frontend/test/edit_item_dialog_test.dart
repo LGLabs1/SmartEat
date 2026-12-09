@@ -16,6 +16,7 @@ void main() {
       unitCost: 25,
       sellingPrice: 40,
       supplier: 'Farm Co',
+      shelfLifeDays: 5,
     );
 
     await tester.pumpWidget(
@@ -36,6 +37,12 @@ void main() {
       find.ancestor(of: stockValue, matching: find.byType(TextField)),
     );
     expect(stockField.enabled, isFalse);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is EditableText && widget.controller.text == '5',
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('inventory form omits menu and replenishment settings',

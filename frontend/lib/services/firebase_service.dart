@@ -417,6 +417,8 @@ class FirebaseService {
     required double amount,
     required DateTime paidAt,
     required String paidByName,
+    String? periodEnd,
+    int? daysPaid,
   }) async {
     try {
       final existing = await findExpenseByLinkedPayrollPayout(payoutId);
@@ -431,6 +433,8 @@ class FirebaseService {
           amount: amount,
           paidAt: paidAt,
           paidByName: paidByName,
+          periodEnd: periodEnd,
+          daysPaid: daysPaid,
         ),
       );
     } catch (e) {

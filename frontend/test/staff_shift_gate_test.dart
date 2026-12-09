@@ -25,6 +25,76 @@ void main() {
     expect(StaffShiftGate.isPrivilegedRole('staff'), isFalse);
   });
 
+  test('time-in errors are detected for friendlier order messages', () {
+    expect(
+      StaffShiftGate.isTimeInRequiredError(
+        Exception(StaffShiftGate.staffNeedsTimeInMessage),
+      ),
+      isTrue,
+    );
+    expect(
+      StaffShiftGate.isTimeInRequiredError(
+        'Failed to create order: Time in required before creating or completing orders.',
+      ),
+      isTrue,
+    );
+    expect(
+      StaffShiftGate.isTimeInRequiredError('permission-denied'),
+      isFalse,
+    );
+    expect(
+      StaffShiftGate.notOnDutyOrderMessage.toLowerCase(),
+      contains('time in'),
+    );
+  });
+
+  test('POS blocks off-duty staff before payment or order creation', () {
+    final source = _readSource('lib/screens/pos_screen.dart');
+    expect(source, contains('_staffShiftRequired'));
+    expect(source, contains('_ensureOnDutyForOrder'));
+    expect(source, contains('_orderActionsShiftBlocked'));
+    expect(source, contains('_shiftChecked = true'));
+    expect(source, contains('shiftBlocked: _orderActionsShiftBlocked'));
+    expect(source, contains('pos-cart-shift-warning'));
+    expect(source, isNot(contains('pos-shift-warning')));
+    expect(
+        source, contains('showShiftWarning: _shiftRequired && !_shiftOnDuty'));
+    expect(source, contains('_withShiftBlockedTap'));
+    expect(source, contains('orderDisabled ? null : onCreateOrder'));
+    expect(source, contains('orderDisabled ? null : onCompleteOrder'));
+    expect(source, contains('onSecondaryAction: onGoToProfile'));
+    expect(source, contains("secondaryActionLabel: 'Time In'"));
+    expect(source, contains("pushNamed('/profile')"));
+
+    final warningIndex = source.indexOf('void _showShiftWarningInCart()');
+    final warningEnd = source.indexOf('void _dismissShiftWarningInCart()');
+    expect(warningIndex, greaterThanOrEqualTo(0));
+    expect(warningEnd, greaterThan(warningIndex));
+    expect(
+      source.substring(warningIndex, warningEnd),
+      contains('_isLoading = false;'),
+    );
+  });
+
+  test('orders screen checks shift before opening payment', () {
+    final source = _readSource('lib/screens/orders_screen.dart');
+    final checkIndex = source.indexOf(
+      'final onDuty = await _ensureOnDutyForCompletion();',
+    );
+    final paymentIndex = source.indexOf(
+      'final details = await showPaymentDetailsDialog(',
+    );
+    expect(checkIndex, greaterThanOrEqualTo(0));
+    expect(paymentIndex, greaterThan(checkIndex));
+    expect(source, contains('_showNotOnDutyDialog'));
+  });
+
+  test('time-in errors are mapped to a clear message', () {
+    final source = _readSource('lib/utils/error_messages.dart');
+    expect(source, contains("keywords: ['time in required']"));
+    expect(source, contains('Time in from your Profile'));
+  });
+
   test('order create and complete call the staff shift gate', () {
     final source = _readSource('lib/services/firebase_service.dart');
     final createIndex =

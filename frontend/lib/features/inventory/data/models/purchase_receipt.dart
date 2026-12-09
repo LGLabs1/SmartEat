@@ -1,4 +1,4 @@
-﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 class PurchaseReceiptItem {
   final String itemId;
@@ -7,6 +7,7 @@ class PurchaseReceiptItem {
   final String? purchaseUnit;
   final double conversionFactor;
   final double unitCostPerBase;
+  final DateTime? expiryDate;
 
   PurchaseReceiptItem({
     required this.itemId,
@@ -15,6 +16,7 @@ class PurchaseReceiptItem {
     this.purchaseUnit,
     this.conversionFactor = 1.0,
     required this.unitCostPerBase,
+    this.expiryDate,
   });
 
   factory PurchaseReceiptItem.fromJson(Map<String, dynamic> json) {
@@ -25,7 +27,15 @@ class PurchaseReceiptItem {
       purchaseUnit: json['purchaseUnit'],
       conversionFactor: (json['conversionFactor'] ?? 1.0).toDouble(),
       unitCostPerBase: (json['unitCostPerBase'] ?? 0).toDouble(),
+      expiryDate: _parseDate(json['expiryDate']),
     );
+  }
+
+  static DateTime? _parseDate(dynamic value) {
+    if (value == null) return null;
+    if (value is DateTime) return value;
+    if (value is Timestamp) return value.toDate();
+    return DateTime.tryParse(value.toString());
   }
 
   Map<String, dynamic> toJson() => {
@@ -35,6 +45,7 @@ class PurchaseReceiptItem {
         'purchaseUnit': purchaseUnit,
         'conversionFactor': conversionFactor,
         'unitCostPerBase': unitCostPerBase,
+        if (expiryDate != null) 'expiryDate': expiryDate!.toIso8601String(),
       };
 }
 
@@ -88,7 +99,8 @@ class PurchaseReceipt {
       status: json['status'] ?? 'received',
       notes: json['notes'],
       items: (json['items'] as List<dynamic>?)
-              ?.map((e) => PurchaseReceiptItem.fromJson(e as Map<String, dynamic>))
+              ?.map((e) =>
+                  PurchaseReceiptItem.fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
     );

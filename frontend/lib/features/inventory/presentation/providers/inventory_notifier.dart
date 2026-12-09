@@ -16,6 +16,7 @@ class InventoryState {
   final List<PurchaseReceipt> purchases;
   final List<StockAdjustment> adjustments;
   final List<MenuItemIngredient> menuIngredients;
+  final Map<String, List<FifoLot>> fifoLotsByItem;
   final bool loading;
   final String? error;
 
@@ -25,6 +26,7 @@ class InventoryState {
     this.purchases = const [],
     this.adjustments = const [],
     this.menuIngredients = const [],
+    this.fifoLotsByItem = const {},
     this.loading = false,
     this.error,
   });
@@ -35,6 +37,7 @@ class InventoryState {
     List<PurchaseReceipt>? purchases,
     List<StockAdjustment>? adjustments,
     List<MenuItemIngredient>? menuIngredients,
+    Map<String, List<FifoLot>>? fifoLotsByItem,
     bool? loading,
     String? error,
   }) {
@@ -44,6 +47,7 @@ class InventoryState {
       purchases: purchases ?? this.purchases,
       adjustments: adjustments ?? this.adjustments,
       menuIngredients: menuIngredients ?? this.menuIngredients,
+      fifoLotsByItem: fifoLotsByItem ?? this.fifoLotsByItem,
       loading: loading ?? this.loading,
       error: error,
     );
@@ -101,11 +105,20 @@ class InventoryNotifier extends ChangeNotifier {
           _repo.getStockAdjustments(), 'Adjustments could not be refreshed'),
     ]);
 
+    final fifoLotsByItem = <String, List<FifoLot>>{};
+    for (final item in items) {
+      try {
+        final lots = await _repo.getFifoLots(item.id);
+        if (lots.isNotEmpty) fifoLotsByItem[item.id] = lots;
+      } catch (_) {}
+    }
+
     _state = _state.copyWith(
       menuIngredients: results[0] as List<MenuItemIngredient>?,
       movements: results[1] as List<StockMovement>?,
       purchases: results[2] as List<PurchaseReceipt>?,
       adjustments: results[3] as List<StockAdjustment>?,
+      fifoLotsByItem: fifoLotsByItem,
       loading: false,
       error: errors.isEmpty ? null : errors.first,
     );

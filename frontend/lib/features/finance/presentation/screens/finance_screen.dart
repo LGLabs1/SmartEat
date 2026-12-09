@@ -159,7 +159,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadRole();
-      _loadBusinessSettings();
       _loadBudgets();
     });
     if (!widget.showAppBar) {
@@ -254,23 +253,6 @@ class _FinanceScreenState extends State<FinanceScreen> {
         isAdminRaw == 1 ||
         (isAdminRaw is String && isAdminRaw.toLowerCase().trim() == 'true');
     return isAdminFlag || role == 'admin';
-  }
-
-  Future<void> _loadBusinessSettings() async {
-    try {
-      final uid = context.read<AuthProvider>().user?.uid;
-      if (uid == null || uid.isEmpty) return;
-      final doc = await FirebaseFirestore.instance
-          .collection('user_preferences')
-          .doc(uid)
-          .get();
-      final symbol = (doc.data()?['currencySymbol'] ?? '').toString().trim();
-      if (!mounted || symbol.isEmpty) return;
-      if (!const {'₱', '\$', '€'}.contains(symbol)) return;
-      setState(() => _currencySymbol = symbol);
-    } catch (_) {
-      // Ignore settings load failures.
-    }
   }
 
   Future<void> _loadBudgets() async {

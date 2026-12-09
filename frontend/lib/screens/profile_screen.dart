@@ -18,6 +18,7 @@ import '../utils/staff_utils.dart';
 import '../widgets/sage_header_button.dart';
 import '../widgets/skeleton_loaders.dart';
 import '../widgets/smart_eat_header.dart';
+import '../widgets/staff_meal_dialog.dart';
 import 'staff_management_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -34,6 +35,7 @@ class _ProfileScreenState extends State<ProfileScreen>
   Map<String, dynamic>? _profile;
   Map<String, dynamic>? _eateryData;
   AttendanceSettings _settings = const AttendanceSettings();
+  double _fullDayHours = 8;
 
   bool _isLoading = true;
   bool _isLoadingAttendance = false;
@@ -145,10 +147,31 @@ class _ProfileScreenState extends State<ProfileScreen>
               forceRefresh: true,
             );
 
+      var fullDayHours = settings.fullDayHours > 0
+          ? settings.fullDayHours
+          : const AttendanceSettings().fullDayHours;
+
+      final uid = (profileWithUid?['uid'] ?? '').toString().trim();
+      if (eateryId.isNotEmpty && uid.isNotEmpty) {
+        try {
+          final resolved = await StaffService.resolveFullDayHours(
+            eateryId: eateryId,
+            uid: uid,
+            settings: settings,
+          );
+          if (resolved > 0) fullDayHours = resolved;
+        } catch (_) {
+          fullDayHours = settings.fullDayHours > 0
+              ? settings.fullDayHours
+              : const AttendanceSettings().fullDayHours;
+        }
+      }
+
       if (!mounted) return;
       setState(() {
         _eateryData = eateryData;
         _settings = settings;
+        _fullDayHours = fullDayHours;
       });
 
       if (!isAdminUser(profileWithUid ?? const {})) {
@@ -1001,7 +1024,7 @@ class _ProfileScreenState extends State<ProfileScreen>
         ? attendanceShiftDuration(today['timeIn'], today['timeOut'])
         : null;
     final target = Duration(
-      minutes: (_settings.fullDayHours * 60).round(),
+      minutes: (_fullDayHours * 60).round(),
     );
     final progress = target.inMinutes <= 0
         ? 0.0
@@ -1567,16 +1590,18 @@ class _ProfileScreenState extends State<ProfileScreen>
             height: 1,
             color: scheme.outline.withValues(alpha: 0.25),
           ),
-          ListTile(
-            leading: const Icon(Icons.settings_outlined),
-            title: const Text('Settings'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).pushNamed('/settings'),
-          ),
-          Divider(
-            height: 1,
-            color: scheme.outline.withValues(alpha: 0.25),
-          ),
+          if (_isAdmin) ...[
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: const Text('Settings'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).pushNamed('/settings'),
+            ),
+            Divider(
+              height: 1,
+              color: scheme.outline.withValues(alpha: 0.25),
+            ),
+          ],
           ListTile(
             leading: context.watch<NotificationBadgeProvider>().unreadCount > 0
                 ? Badge(
@@ -1604,6 +1629,20 @@ class _ProfileScreenState extends State<ProfileScreen>
             trailing: const Icon(Icons.chevron_right),
             onTap: () =>
                 Navigator.of(context).pushNamed('/settings/notifications'),
+          ),
+          Divider(
+            height: 1,
+            color: scheme.outline.withValues(alpha: 0.25),
+          ),
+          ListTile(
+            leading: const Icon(Icons.lunch_dining_outlined),
+            title: const Text('Staff meal'),
+            subtitle: const Text('Order a meal from the menu'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => showDialog<void>(
+              context: context,
+              builder: (_) => const StaffMealDialog(),
+            ),
           ),
           Divider(
             height: 1,

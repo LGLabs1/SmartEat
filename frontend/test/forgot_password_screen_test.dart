@@ -140,11 +140,11 @@ void main() {
 
     await tester.enterText(
       find.byKey(const Key('forgot-new-password')),
-      'newpass123',
+      'newpass123!',
     );
     await tester.enterText(
       find.byKey(const Key('forgot-confirm-password')),
-      'newpass123',
+      'newpass123!',
     );
     await tester.ensureVisible(find.byKey(const Key('forgot-reset-password')));
     await tester.pump();
@@ -160,7 +160,7 @@ void main() {
     expect(jsonDecode(calls[0].body)['channel'], 'email');
     expect(jsonDecode(calls[1].body)['code'], '123456');
     expect(jsonDecode(calls[2].body)['resetToken'], 'reset-token-123');
-    expect(jsonDecode(calls[2].body)['newPassword'], 'newpass123');
+    expect(jsonDecode(calls[2].body)['newPassword'], 'newpass123!');
   });
 
   testWidgets('shows the server error when a code is invalid', (tester) async {

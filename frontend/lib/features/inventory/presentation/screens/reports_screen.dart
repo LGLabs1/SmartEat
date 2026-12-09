@@ -9,7 +9,9 @@ import '../../../../../theme.dart';
 import '../../../../../features/finance/data/report_period.dart';
 import '../../../../../widgets/period/period_navigator.dart';
 import '../../../../../widgets/skeleton_loaders.dart';
+import '../../data/models/purchase_receipt.dart';
 import '../../data/models/stock_movement.dart';
+import '../../domain/services/fifo_queue.dart';
 import '../../domain/usecases/cogs.dart';
 import '../../domain/usecases/health_score.dart';
 import '../../domain/usecases/inventory_value.dart';
@@ -19,12 +21,16 @@ import '../widgets/health_score_card.dart';
 class ReportsScreen extends StatefulWidget {
   final List<InventoryItem> items;
   final List<StockMovement> movements;
+  final List<PurchaseReceipt> purchases;
+  final Map<String, List<FifoLot>> fifoLotsByItem;
   final bool showAppBar;
 
   const ReportsScreen({
     Key? key,
     required this.items,
     required this.movements,
+    this.purchases = const [],
+    this.fifoLotsByItem = const {},
     this.showAppBar = true,
   }) : super(key: key);
 
@@ -36,6 +42,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   bool _loadingUsage = true;
   bool _hasLoadedUsage = false;
   Map<String, dynamic> _usage = const {};
+  int _expiryThresholdDays = 30;
   ReportPeriodSelection _selection = ReportPeriodSelection(
     month: ReportPeriod.month(DateTime.now()),
   );
@@ -93,21 +100,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final value = InventoryValueUseCase().computeTotalValue(items, null);
     final cogs = CogsUseCase().compute(movements);
     final restock = RestockSuggestionsUseCase().compute(items);
+    final waste = WasteReportUseCase().compute(movements);
+    final expiring = ExpiringSoonReportUseCase().compute(
+      items: items,
+      fifoLotsByItem: widget.fifoLotsByItem,
+      purchases: widget.purchases,
+      thresholdDays: _expiryThresholdDays,
+    );
 
-    double wasteQty = 0;
-    double wasteCost = 0;
     double consumptionQty = 0;
     double consumptionCost = 0;
     for (final movement in movements) {
-      final qty = movement.changeBase.abs();
-      final cost = movement.totalCostImpact.abs();
       if (movement.type == StockMovementType.saleConsumption) {
-        consumptionQty += qty;
-        consumptionCost += cost;
-      } else if (movement.type == StockMovementType.damaged ||
-          movement.type == StockMovementType.writeOff) {
-        wasteQty += qty;
-        wasteCost += cost;
+        consumptionQty += movement.changeBase.abs();
+        consumptionCost += movement.totalCostImpact.abs();
       }
     }
 
@@ -130,7 +136,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           'Inventory value: ${_formatCurrency(value)}',
           'Actual COGS: ${_formatCurrency(cogs)}',
           'Consumption: ${_qty(consumptionQty)} / ${_formatCurrency(consumptionCost)}',
-          'Waste: ${_qty(wasteQty)} / ${_formatCurrency(wasteCost)}',
+          'Waste: ${_qty(waste.qty)} / ${_formatCurrency(waste.cost)}',
         ],
       ),
       ReportPdfSection(
@@ -144,6 +150,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       '(min ${_qty(entry.item.minStock, entry.item.effectiveBaseUnit)})',
               ],
       ),
+      if (expiring.isNotEmpty)
+        ReportPdfSection(
+          title: 'Expiring or expired within $_expiryThresholdDays days',
+          lines: [
+            for (final entry in expiring.take(8))
+              '${entry.item.name}: '
+                  '${_qty(entry.qtyBase, entry.item.effectiveBaseUnit)} '
+                  'expires ${DateFormat('MMM d, yyyy').format(entry.expiryDate)}',
+          ],
+        ),
       ReportPdfSection(
         title: 'Restock suggestions (${restock.length})',
         lines: restock.isEmpty
@@ -212,6 +228,136 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ));
   }
 
+  Widget _expiringSoonCard(BuildContext context, List<ExpiringBatch> entries) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Expiring Soon Report', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              'Uses per-purchase batch expiry. Set average shelf life on an item and review expiry dates when recording purchases.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final days in const [7, 14, 30])
+                  ChoiceChip(
+                    label: Text('$days days'),
+                    selected: _expiryThresholdDays == days,
+                    onSelected: (_) =>
+                        setState(() => _expiryThresholdDays = days),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (entries.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'No active batches expiring or expired within $_expiryThresholdDays days.',
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              )
+            else
+              ...entries.take(10).map((entry) {
+                final days = entry.daysUntil(DateTime.now());
+                final color = days < 0
+                    ? theme.colorScheme.error
+                    : days <= 7
+                        ? AppTheme.warning
+                        : AppTheme.sageAccent;
+                final label = days < 0
+                    ? 'Expired ${days.abs()}d ago'
+                    : days == 0
+                        ? 'Expires today'
+                        : 'In $days days';
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: color.withValues(alpha: 0.25)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.event_outlined, size: 18, color: color),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                entry.item.name,
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                'Expires ${DateFormat('MMM d, yyyy').format(entry.expiryDate)}',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              _qty(
+                                entry.qtyBase,
+                                entry.item.effectiveBaseUnit,
+                              ),
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: color,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            if (entries.length > 10)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  'Showing 10 of ${entries.length} batches.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = widget.items;
@@ -225,19 +371,20 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final value = InventoryValueUseCase().computeTotalValue(items, null);
     final cogs = CogsUseCase().compute(movements);
     final restock = RestockSuggestionsUseCase().compute(items);
-    double wasteCost = 0, wasteQty = 0, consumptionQty = 0, consumptionCost = 0;
+    final waste = WasteReportUseCase().compute(movements);
+    final expiring = ExpiringSoonReportUseCase().compute(
+      items: items,
+      fifoLotsByItem: widget.fifoLotsByItem,
+      purchases: widget.purchases,
+      thresholdDays: _expiryThresholdDays,
+    );
+    double consumptionQty = 0, consumptionCost = 0;
     var hasSaleConsumption = false;
     for (final m in movements) {
-      final qty = m.changeBase.abs();
-      final cost = m.totalCostImpact.abs();
       if (m.type == StockMovementType.saleConsumption) {
         hasSaleConsumption = true;
-        consumptionQty += qty;
-        consumptionCost += cost;
-      } else if (m.type == StockMovementType.damaged ||
-          m.type == StockMovementType.writeOff) {
-        wasteQty += qty;
-        wasteCost += cost;
+        consumptionQty += m.changeBase.abs();
+        consumptionCost += m.totalCostImpact.abs();
       }
     }
 
@@ -276,12 +423,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                PeriodNavigator(
-                  selection: _selection,
-                  onChanged: (selection) {
-                    setState(() => _selection = selection);
-                    _loadUsage();
-                  },
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: PeriodNavigator(
+                    selection: _selection,
+                    onChanged: (selection) {
+                      setState(() => _selection = selection);
+                      _loadUsage();
+                    },
+                  ),
                 ),
                 const SizedBox(height: 16),
                 sectionHeader('Key Metrics & Health', AppTheme.sageAccent),
@@ -346,9 +496,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     ),
                     title: const Text('Inventory Waste'),
                     subtitle: Text(
-                        'Damaged/write-off from movements · Qty ${_qty(wasteQty)}'),
+                        'Damaged/write-off stock movements - Qty ${_qty(waste.qty)}'),
                     trailing: Text(
-                      _formatCurrency(wasteCost),
+                      _formatCurrency(waste.cost),
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, color: AppTheme.error),
                     ),
@@ -437,35 +587,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Expiring Soon Report',
-                            style: Theme.of(context).textTheme.titleMedium),
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.all(16),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            'Not configured',
-                            style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
+                _expiringSoonCard(context, expiring),
                 const SizedBox(height: 12),
                 Card(
                   child: Padding(

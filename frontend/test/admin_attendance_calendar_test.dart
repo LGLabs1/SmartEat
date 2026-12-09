@@ -57,7 +57,6 @@ void main() {
     DateTime? month,
     bool loading = false,
     Map<String, double>? dailyRates,
-    Map<String, double>? halfDayRates,
     ValueChanged<DateTime>? onMonthChanged,
     void Function(String uid, String label, DateTime day)? onEncode,
     Future<int> Function(
@@ -74,7 +73,6 @@ void main() {
             records: records ?? buildRecords(),
             usersByUid: usersByUid,
             dailyRateByUid: dailyRates ?? const <String, double>{},
-            halfDayRateByUid: halfDayRates ?? const <String, double>{},
             selectedMonth: month ?? DateTime(2026, 10),
             isLoading: loading,
             onMonthChanged: onMonthChanged ?? (_) {},
@@ -113,19 +111,18 @@ void main() {
     await tester.pumpWidget(
       buildCalendar(
         dailyRates: const {'u1': 100, 'u2': 80, 'u3': 120},
-        halfDayRates: const {'u1': 50, 'u2': 40, 'u3': 60},
       ),
     );
 
     expect(find.text('Estimated monthly gross'), findsOneWidget);
-    expect(find.text('₱140.00'), findsOneWidget);
+    expect(find.text('₱100.00'), findsOneWidget);
 
     await tester
         .tap(find.byKey(const ValueKey('admin-attendance-day-2026-10-02')));
     await tester.pumpAndSettle();
 
     expect(find.text('Gross for selected day'), findsOneWidget);
-    expect(find.text('₱140.00'), findsNWidgets(2));
+    expect(find.text('₱100.00'), findsNWidgets(2));
   });
 
   testWidgets('complete short stale record is not review', (tester) async {
@@ -149,7 +146,7 @@ void main() {
     );
 
     expect(find.text('1 shift needs admin review'), findsNothing);
-    expect(find.text('Under half day'), findsWidgets);
+    expect(find.text('Needs review'), findsWidgets);
   });
 
   testWidgets('tapping a day updates the on-duty card', (tester) async {

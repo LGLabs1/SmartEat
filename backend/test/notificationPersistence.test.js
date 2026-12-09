@@ -115,9 +115,9 @@ test('notification writer stores role metadata and is idempotent', async () => {
   assert.equal(created.length, 1);
 });
 
-test('notification sync does not create a history-active record', async () => {
+test('notification sync reads tenant subcollections and avoids history records', async () => {
   const created = [];
-  let maxWhereClauses = 0;
+  const readCollections = [];
   const dbStub = {
     collection(name) {
       if (name === 'notifications') {
@@ -149,21 +149,19 @@ test('notification sync does not create a history-active record', async () => {
       if (name === 'eateries') {
         return {
           doc: () => ({
-            collection: () => ({
-              doc: () => ({ get: async () => ({ exists: false, data: () => ({}) }) }),
-              where: () => ({ get: async () => ({ docs: [] }) }),
-              get: async () => ({ docs: [] }),
-            }),
+            collection: (collectionName) => {
+              readCollections.push(collectionName);
+              return {
+                doc: () => ({ get: async () => ({ exists: false, data: () => ({}) }) }),
+                where: () => ({ get: async () => ({ docs: [] }) }),
+                get: async () => ({ docs: [] }),
+              };
+            },
           }),
         };
       }
-      let whereClauses = 0;
       const queryStub = {
-        where: () => {
-          whereClauses += 1;
-          maxWhereClauses = Math.max(maxWhereClauses, whereClauses);
-          return queryStub;
-        },
+        where: () => queryStub,
         get: async () => ({ docs: [] }),
       };
       return queryStub;
@@ -174,7 +172,10 @@ test('notification sync does not create a history-active record', async () => {
 
   assert.equal(result.total, 0);
   assert.equal(result.created, 0);
-  assert.equal(maxWhereClauses, 1);
+  assert.deepEqual(
+    [...new Set(readCollections)].sort(),
+    ['inventory', 'orders', 'payables', 'settings', 'staff_attendance', 'staff_profiles'],
+  );
   assert.equal(created.length, 0);
 });
 
@@ -256,6 +257,24 @@ test('staff only see order-created records while admins see all', async () => {
     role: 'admin',
   });
   assert.equal(admin.items.length, 3);
+});
+
+test('targeted staff notifications are visible only to the target', () => {
+  const service = loadService(makeWriteDb());
+  const base = {
+    eateryId: 'eatery-a',
+    audience: 'staff',
+    allowedRoles: ['staff', 'admin', 'manager'],
+    type: 'attendance',
+    targetUids: ['u1'],
+  };
+
+  assert.equal(service.notificationVisibleTo(base, 'u1', 'staff'), true);
+  assert.equal(service.notificationVisibleTo(base, 'u2', 'staff'), false);
+  assert.equal(
+    service.notificationVisibleTo({ ...base, targetUids: [] }, 'u2', 'staff'),
+    false,
+  );
 });
 
 test('mark read stores a per-user read marker', async () => {

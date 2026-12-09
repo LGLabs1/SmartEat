@@ -38,6 +38,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
   final _minStockController = TextEditingController();
   final _maxStockController = TextEditingController();
   final _safetyStockController = TextEditingController();
+  final _shelfLifeController = TextEditingController();
   final _unitController = TextEditingController();
   final _unitCostController = TextEditingController();
   final _notesController = TextEditingController();
@@ -113,6 +114,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
       _minStockController.text = item.minStock.toStringAsFixed(2);
       _maxStockController.text = item.maxStock.toStringAsFixed(2);
       _safetyStockController.text = item.safetyStock.toStringAsFixed(2);
+      _shelfLifeController.text = item.shelfLifeDays?.toString() ?? '';
       _unitController.text = item.unit;
       _unitCostController.text = item.unitCost.toStringAsFixed(2);
       _notesController.text = item.notes ?? '';
@@ -128,6 +130,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
     _minStockController.dispose();
     _maxStockController.dispose();
     _safetyStockController.dispose();
+    _shelfLifeController.dispose();
     _unitController.dispose();
     _unitCostController.dispose();
     _notesController.dispose();
@@ -152,6 +155,13 @@ class _AddItemDialogState extends State<AddItemDialog> {
       }
       if (_notesController.text.trim().isNotEmpty) {
         extra['notes'] = _notesController.text.trim();
+      }
+      final shelfLifeText = _shelfLifeController.text.trim();
+      final shelfLifeDays = int.tryParse(shelfLifeText);
+      if (shelfLifeDays != null) {
+        extra['shelfLifeDays'] = shelfLifeDays;
+      } else if (isEdit) {
+        extra['shelfLifeDays'] = null;
       }
 
       final name = _nameController.text.trim();
@@ -563,6 +573,30 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                       FilteringTextInputFormatter.allow(
                                           RegExp(r'^\d*\.?\d*'))
                                     ],
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: half,
+                                  child: TextFormField(
+                                    controller: _shelfLifeController,
+                                    decoration: _dec(
+                                      'Average Shelf Life (days)',
+                                      helper:
+                                          'Optional. Prefills batch expiry on purchases.',
+                                    ),
+                                    keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly
+                                    ],
+                                    validator: (value) {
+                                      final text = value?.trim() ?? '';
+                                      if (text.isEmpty) return null;
+                                      final days = int.tryParse(text);
+                                      if (days == null || days <= 0) {
+                                        return 'Enter days greater than 0';
+                                      }
+                                      return null;
+                                    },
                                   ),
                                 ),
                               ],

@@ -152,12 +152,16 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
           _ActionChip(
             icon: Icons.delete_outline,
             label: 'Clear',
-            onTap: chatProvider.isLoading ? null : () => chatProvider.clearHistory(),
+            onTap: chatProvider.isLoading
+                ? null
+                : () => chatProvider.clearHistory(),
           ),
           _ActionChip(
             icon: Icons.auto_graph_outlined,
             label: 'Insights',
-            onTap: chatProvider.isLoading ? null : () => chatProvider.getAIInsights(),
+            onTap: chatProvider.isLoading
+                ? null
+                : () => chatProvider.getAIInsights(),
           ),
           const SizedBox(width: 4),
         ],
@@ -239,7 +243,9 @@ class _ChatbotScreenState extends State<ChatbotScreen> {
                           category,
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: isSelected ? Colors.white : Colors.grey.shade700,
+                            color: isSelected
+                                ? Colors.white
+                                : Colors.grey.shade700,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -653,4 +659,3 @@ class _ActionChip extends StatelessWidget {
     );
   }
 }
- 

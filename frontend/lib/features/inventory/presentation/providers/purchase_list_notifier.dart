@@ -50,7 +50,9 @@ class PurchaseListNotifier extends ChangeNotifier {
       name: item.name,
       unit: item.unit,
       qty: suggested > 0 ? suggested : 1,
-      unitCost: item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+      unitCost:
+          item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+      shelfLifeDays: item.shelfLifeDays,
     ));
     _save();
     notifyListeners();
@@ -126,7 +128,9 @@ class PurchaseListNotifier extends ChangeNotifier {
           name: item.name,
           unit: item.unit,
           qty: suggested > 0 ? suggested : 1,
-          unitCost: item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+          unitCost:
+              item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+          shelfLifeDays: item.shelfLifeDays,
         ));
       }
     }
@@ -136,13 +140,11 @@ class PurchaseListNotifier extends ChangeNotifier {
 
   bool isInList(String itemId) => _list.any((e) => e.itemId == itemId);
 
-  double get pendingCost => _list
-      .where((e) => !e.checked)
-      .fold(0.0, (sum, e) => sum + e.lineCost);
+  double get pendingCost =>
+      _list.where((e) => !e.checked).fold(0.0, (sum, e) => sum + e.lineCost);
 
-  double get checkedCost => _list
-      .where((e) => e.checked)
-      .fold(0.0, (sum, e) => sum + e.lineCost);
+  double get checkedCost =>
+      _list.where((e) => e.checked).fold(0.0, (sum, e) => sum + e.lineCost);
 
   int get pendingCount => _list.where((e) => !e.checked).length;
   int get checkedCount => _list.where((e) => e.checked).length;

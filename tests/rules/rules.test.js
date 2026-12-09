@@ -85,6 +85,7 @@ const notification = (eateryId, overrides = {}) => ({
   type: 'info',
   source: 'system',
   audience: 'all',
+  allowedRoles: ['staff', 'admin', 'manager', 'all'],
   targetUids: [],
   dedupeKey: 'notice_1',
   data: {},
@@ -287,6 +288,114 @@ test('POS: staff stock deductions work on admin-created records', async () => {
   );
 });
 
+test('menu: staff stock updates cannot change availability or inventory link', async () => {
+  await seedBase();
+  await seed(async (db) => {
+    await db.doc('eateries/E1/menu/m1').set({
+      eateryId: 'E1',
+      createdBy: 'admin',
+      name: 'Rice Bowl',
+      price: 100,
+      availableServings: 5,
+      isAvailable: true,
+      inventoryItemId: 'i1',
+    });
+  });
+
+  const staff = db('staff');
+  const admin = db('admin');
+  const menu = staff.doc('eateries/E1/menu/m1');
+
+  await assertSucceeds(
+    menu.update({ availableServings: 4, updatedAt: new Date() }),
+  );
+  await assertFails(menu.update({ isAvailable: false, updatedAt: new Date() }));
+  await assertFails(
+    menu.update({ inventoryItemId: 'i2', updatedAt: new Date() }),
+  );
+  await assertSucceeds(
+    menu.update({
+      availableServings: 0,
+      isAvailable: false,
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    menu.update({
+      availableServings: 1,
+      isAvailable: true,
+      updatedAt: new Date(),
+    }),
+  );
+  await assertSucceeds(
+    admin.doc('eateries/E1/menu/m1').update({
+      isAvailable: true,
+      updatedAt: new Date(),
+    }),
+  );
+});
+
+test('staff profiles: fullDayHours is validated and scoped to admins', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+  const profile = admin.doc('eateries/E1/staff_profiles/staff');
+
+  await assertSucceeds(
+    profile.set({
+      eateryId: 'E1',
+      uid: 'staff',
+      dailyRate: 500,
+      fullDayHours: 7.5,
+    }),
+  );
+  await assertSucceeds(profile.update({ fullDayHours: 6 }));
+  await assertFails(profile.update({ fullDayHours: 0 }));
+  await assertFails(
+    staff.doc('eateries/E1/staff_profiles/staff').update({ fullDayHours: 4 }),
+  );
+});
+
+test('payroll: daily payouts require period metadata and admin writes', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+  const payout = admin.doc('eateries/E1/payroll_payouts/p1');
+  const base = {
+    eateryId: 'E1',
+    uid: 'staff',
+    weekStart: '2026-12-01',
+    periodStart: '2026-12-01',
+    periodEnd: '2026-12-03',
+    paidDates: ['2026-12-01', '2026-12-02', '2026-12-03'],
+    daysPaid: 3,
+    dailyRate: 500,
+    amount: 1500,
+    type: 'daily',
+    paidByUid: 'admin',
+    paidAt: new Date(),
+  };
+
+  await assertSucceeds(payout.set(base));
+  await assertFails(
+    staff.doc('eateries/E1/payroll_payouts/p2').set({
+      ...base,
+      paidByUid: 'staff',
+    }),
+  );
+  const {
+    periodStart,
+    periodEnd,
+    paidDates,
+    daysPaid,
+    dailyRate,
+    ...withoutPeriod
+  } = base;
+  await assertFails(
+    admin.doc('eateries/E1/payroll_payouts/p3').set(withoutPeriod),
+  );
+});
+
 test('settings: staff writes are denied and sensitive reads stay restricted', async () => {
   await seedBase();
   await seed(async (firestore) => {
@@ -307,6 +416,24 @@ test('settings: staff writes are denied and sensitive reads stay restricted', as
   await assertSucceeds(
     admin.doc('eateries/E1/settings/pos').update({ receiptFooter: 'ok' }),
   );
+});
+
+test('user preferences: quiet hours are allowed and currency symbol is rejected', async () => {
+  await seedBase();
+  const admin = db('admin');
+  const staff = db('staff');
+  const pref = admin.doc('user_preferences/admin');
+
+  await assertSucceeds(
+    pref.set({
+      quietHoursEnabled: true,
+      quietHoursStart: '22:00',
+      quietHoursEnd: '07:00',
+    }),
+  );
+  await assertSucceeds(pref.update({ quietHoursStart: '23:00' }));
+  await assertFails(pref.update({ currencySymbol: '₱' }));
+  await assertFails(staff.doc('user_preferences/admin').get());
 });
 
 test('notifications: spoofed creates are denied, read-state updates work', async () => {
@@ -332,6 +459,26 @@ test('notifications: spoofed creates are denied, read-state updates work', async
   await assertSucceeds(valid.update({ readBy: { staff: new Date() } }));
   await assertFails(valid.update({ title: 'Spoofed by staff' }));
   await assertSucceeds(admin.doc('notifications/E1_notice_1').delete());
+});
+
+test('notifications: targeted staff notices are readable by that staff member', async () => {
+  await seedBase();
+  await seed(async (firestore) => {
+    await firestore.doc('users/staff2').set(user('E1', 'staff', true));
+    await firestore.doc('notifications/E1_targeted_1').set(
+      notification('E1', {
+        type: 'attendance',
+        audience: 'staff',
+        allowedRoles: ['staff', 'admin', 'manager'],
+        targetUids: ['staff'],
+        dedupeKey: 'targeted_1',
+      }),
+    );
+  });
+
+  await assertSucceeds(db('staff').doc('notifications/E1_targeted_1').get());
+  await assertFails(db('staff2').doc('notifications/E1_targeted_1').get());
+  await assertSucceeds(db('admin').doc('notifications/E1_targeted_1').get());
 });
 
 test('eateries: join lookup works while non-metadata docs stay private', async () => {
@@ -427,7 +574,7 @@ test('eateries: custom claims admin and legacy eatery docs can update name/addre
   );
   await assertFails(
     claimsAdmin.doc('eateries/E1').update({
-      name: 'Wrong Eatery',
+      ownerUid: 'attacker',
       updatedAt: new Date(),
     }),
   );

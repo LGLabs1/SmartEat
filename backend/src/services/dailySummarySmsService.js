@@ -65,16 +65,17 @@ async function loadSmsSettings(eateryId) {
   return {
     enabled: isTruthy(data.enabled, false),
     dailySummaryEnabled: isTruthy(data.dailySummaryEnabled, true),
+    alertPhone: normalizePhMobile(data.alertPhone),
   };
 }
 
-async function loadAdminContact(eateryId) {
+async function loadAdminContact(eateryId, alertPhone = null) {
   const eaterySnap = await db.collection('eateries').doc(eateryId).get();
   const eatery = eaterySnap && eaterySnap.exists ? eaterySnap.data() || {} : {};
   const ownerUid = String(eatery.ownerUid || '').trim();
-  let phone = null;
+  let phone = normalizePhMobile(alertPhone);
 
-  if (ownerUid) {
+  if (!phone && ownerUid) {
     const userSnap = await db.collection('users').doc(ownerUid).get();
     const user = userSnap && userSnap.exists ? userSnap.data() || {} : {};
     phone = normalizePhMobile(String(user.phone || user.phoneNumber || ''));
@@ -156,7 +157,7 @@ async function sendDailySummaryForEatery({ eateryId, targetDateKey, start, end }
   const summary = await buildSummary(eateryId, start, end);
   if (!summary) return 'skipped';
 
-  const contact = await loadAdminContact(eateryId);
+  const contact = await loadAdminContact(eateryId, settings.alertPhone);
   if (!contact.phone) return 'skipped';
 
   const logRef = db

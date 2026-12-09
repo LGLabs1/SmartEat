@@ -4,14 +4,17 @@ class PrinterAvailabilityResult {
   const PrinterAvailabilityResult({
     required this.available,
     required this.message,
+    this.printerName = '',
   });
 
   final bool available;
   final String message;
+  final String printerName;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
         'available': available,
         'message': message,
+        'printerName': printerName,
       };
 }
 
@@ -32,28 +35,31 @@ class PrinterAvailabilityService {
     if (printer == null || printer.address.trim().isEmpty) {
       return const PrinterAvailabilityResult(
         available: false,
-        message:
-            'No printer selected. Connect one in Settings > Receipt Printing.',
+        message: 'No printer selected. Connect one from the cart.',
       );
     }
 
+    final printerName = printer.displayName;
     final availability = await BluetoothPrinterService.getAvailability();
     switch (availability) {
       case BluetoothPrinterAvailability.disabled:
-        return const PrinterAvailabilityResult(
+        return PrinterAvailabilityResult(
           available: false,
-          message: 'Bluetooth is off. Turn it on and reconnect the printer.',
+          message: 'Bluetooth is off. Turn it on and reconnect from the cart.',
+          printerName: printerName,
         );
       case BluetoothPrinterAvailability.permissionDenied:
-        return const PrinterAvailabilityResult(
+        return PrinterAvailabilityResult(
           available: false,
           message:
               'Bluetooth permission denied. Allow nearby devices access in Settings.',
+          printerName: printerName,
         );
       case BluetoothPrinterAvailability.unsupported:
-        return const PrinterAvailabilityResult(
+        return PrinterAvailabilityResult(
           available: false,
           message: 'Bluetooth printing is not supported on this device.',
+          printerName: printerName,
         );
       case BluetoothPrinterAvailability.enabled:
         break;
@@ -65,13 +71,15 @@ class PrinterAvailabilityService {
       return PrinterAvailabilityResult(
         available: false,
         message:
-            '${printer.displayName} is disconnected. Turn it on and reconnect it in Settings.',
+            '$printerName is disconnected. Turn it on and reconnect it from the cart.',
+        printerName: printerName,
       );
     }
 
-    return const PrinterAvailabilityResult(
+    return PrinterAvailabilityResult(
       available: true,
       message: 'Printer is connected and ready.',
+      printerName: printerName,
     );
   }
 }

@@ -259,6 +259,8 @@ class _InventoryFeatureScreenState extends State<InventoryFeatureScreen> {
         key: const ValueKey('inventory-reports'),
         items: items,
         movements: state.movements,
+        purchases: state.purchases,
+        fifoLotsByItem: state.fifoLotsByItem,
         showAppBar: false,
       ),
     ];

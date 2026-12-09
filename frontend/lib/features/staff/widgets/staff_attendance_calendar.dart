@@ -964,7 +964,7 @@ class _StaffAttendanceCalendarState extends State<StaffAttendanceCalendar> {
     if (unit >= 1) {
       unitsLabel = '1.0 · full day';
     } else if (unit > 0) {
-      unitsLabel = '0.5 · half day';
+      unitsLabel = '0.5 · half day (legacy)';
     } else {
       unitsLabel = '0.0';
     }
@@ -1235,13 +1235,13 @@ class _StaffAttendanceCalendarState extends State<StaffAttendanceCalendar> {
       return (
         color: AppTheme.warning,
         icon: Icons.remove,
-        label: 'Half day',
+        label: 'Half day (legacy)',
       );
     case attendanceShort:
       return (
         color: scheme.error,
         icon: Icons.error_outline,
-        label: 'Under half day',
+        label: 'Needs review',
       );
     case attendanceAbsent:
     default:

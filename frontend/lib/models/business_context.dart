@@ -86,12 +86,14 @@ class BusinessContext {
   final double discountsWeek;
   final double netSalesWeek;
   final double actualCogsMonth;
-  final String cogsSourceMonth; // e.g. Actual COGS (sale consumption) / Estimated COGS (recipe/menu costing)
+  final String
+      cogsSourceMonth; // e.g. Actual COGS (sale consumption) / Estimated COGS (recipe/menu costing)
   final bool cogsIsEstimatedMonth;
   final double operatingExpensesMonth;
   final double netProfitMonth;
   final double netProfitMarginMonth; // percent
-  final double grossMarginByMenuCostingPercent; // estimate, separate from Actual COGS
+  final double
+      grossMarginByMenuCostingPercent; // estimate, separate from Actual COGS
   final double menuCostingCogsMonth; // estimate
   final double revenueGrowthMonthPercent;
   final double expenseGrowthMonthPercent;
@@ -119,7 +121,8 @@ class BusinessContext {
   final int payablesDueMonth;
 
   // Menu profitability (best-effort menu-costing estimates)
-  final List<Map<String, dynamic>> menuHighestProfit; // [{name,revenue,cogs,profit,marginPercent}]
+  final List<Map<String, dynamic>>
+      menuHighestProfit; // [{name,revenue,cogs,profit,marginPercent}]
   final List<Map<String, dynamic>> menuLowestProfit;
   final String highestProfitItem;
   final String lowestProfitItem;
@@ -244,65 +247,96 @@ class BusinessContext {
     sb.writeln('Health Score: $healthScore/100 ($healthLabel)');
     sb.writeln();
     sb.writeln('REVENUE (NET unless labeled)');
-    sb.writeln('Today net    : \u20B1${_fmt(todayNetSales > 0 ? todayNetSales : todayRevenue)} (${_sign(dayChangePercent)}% vs yesterday net)');
-    sb.writeln('Today gross  : \u20B1${_fmt(todayGrossSales)} | discounts: \u20B1${_fmt(todayDiscounts)}');
-    sb.writeln('Yesterday net: \u20B1${_fmt(yesterdayNetSales > 0 ? yesterdayNetSales : yesterdayRevenue)}');
-    sb.writeln('This Week net: \u20B1${_fmt(netSalesWeek > 0 ? netSalesWeek : weekRevenue)} | gross: \u20B1${_fmt(grossSalesWeek)} | discounts: \u20B1${_fmt(discountsWeek)}');
-    sb.writeln('$thisMonth (MTD) net: \u20B1${_fmt(netSalesMonth > 0 ? netSalesMonth : monthRevenue)} | gross: \u20B1${_fmt(grossSalesMonth)} | discounts: \u20B1${_fmt(discountsMonth)} (${_sign(revenueGrowthMonthPercent != 0 ? revenueGrowthMonthPercent : monthlyGrowthPercent)}% vs $lastMonth)');
-    sb.writeln('Avg order value: \u20B1${_fmt(averageOrderValueMonth > 0 ? averageOrderValueMonth : averageOrderValue)} | Avg item selling price: \u20B1${_fmt(averageItemSellingPriceMonth)}');
+    sb.writeln(
+        'Today net    : \u20B1${_fmt(todayNetSales > 0 ? todayNetSales : todayRevenue)} (${_sign(dayChangePercent)}% vs yesterday net)');
+    sb.writeln(
+        'Today gross  : \u20B1${_fmt(todayGrossSales)} | discounts: \u20B1${_fmt(todayDiscounts)}');
+    sb.writeln(
+        'Yesterday net: \u20B1${_fmt(yesterdayNetSales > 0 ? yesterdayNetSales : yesterdayRevenue)}');
+    sb.writeln(
+        'This Week net: \u20B1${_fmt(netSalesWeek > 0 ? netSalesWeek : weekRevenue)} | gross: \u20B1${_fmt(grossSalesWeek)} | discounts: \u20B1${_fmt(discountsWeek)}');
+    sb.writeln(
+        '$thisMonth (MTD) net: \u20B1${_fmt(netSalesMonth > 0 ? netSalesMonth : monthRevenue)} | gross: \u20B1${_fmt(grossSalesMonth)} | discounts: \u20B1${_fmt(discountsMonth)} (${_sign(revenueGrowthMonthPercent != 0 ? revenueGrowthMonthPercent : monthlyGrowthPercent)}% vs $lastMonth)');
+    sb.writeln(
+        'Avg order value: \u20B1${_fmt(averageOrderValueMonth > 0 ? averageOrderValueMonth : averageOrderValue)} | Avg item selling price: \u20B1${_fmt(averageItemSellingPriceMonth)}');
     sb.writeln();
     sb.writeln('PROFITABILITY (labeled)');
-    sb.writeln('COGS ($cogsSourceMonth): \u20B1${_fmt(actualCogsMonth)}${cogsIsEstimatedMonth ? " [estimated]" : " [actual]"}');
-    sb.writeln('Gross Margin (by Menu Costing, estimate; separate from Actual COGS): ${_fmt(grossMarginByMenuCostingPercent)}% | menu-costing COGS estimate: \u20B1${_fmt(menuCostingCogsMonth)}');
-    sb.writeln('Operating expenses (heuristic): \u20B1${_fmt(operatingExpensesMonth)} (${_sign(expenseGrowthMonthPercent)}% MoM)');
-    sb.writeln('Net profit: \u20B1${_fmt(netProfitMonth)} | Net profit margin: ${_fmt(netProfitMarginMonth)}%');
+    sb.writeln(
+        'COGS ($cogsSourceMonth): \u20B1${_fmt(actualCogsMonth)}${cogsIsEstimatedMonth ? " [estimated]" : " [actual]"}');
+    sb.writeln(
+        'Gross Margin (by Menu Costing, estimate; separate from Actual COGS): ${_fmt(grossMarginByMenuCostingPercent)}% | menu-costing COGS estimate: \u20B1${_fmt(menuCostingCogsMonth)}');
+    sb.writeln(
+        'Operating expenses (heuristic): \u20B1${_fmt(operatingExpensesMonth)} (${_sign(expenseGrowthMonthPercent)}% MoM)');
+    sb.writeln(
+        'Net profit: \u20B1${_fmt(netProfitMonth)} | Net profit margin: ${_fmt(netProfitMarginMonth)}%');
     sb.writeln();
     sb.writeln('ORDERS');
     sb.writeln('Today        : $todayOrderCount completed');
     sb.writeln('This Week    : $weekOrderCount completed');
-    sb.writeln('This Month   : ${ordersMonth > 0 ? ordersMonth : monthOrderCount} completed');
-    sb.writeln('Pending Now  : $pendingOrderCount (\u20B1${_fmt(pendingOrderValue)} value)');
-    sb.writeln('Cancelled (7d): $cancelledLast7Days (${cancellationRatePercent}% rate)');
+    sb.writeln(
+        'This Month   : ${ordersMonth > 0 ? ordersMonth : monthOrderCount} completed');
+    sb.writeln(
+        'Pending Now  : $pendingOrderCount (\u20B1${_fmt(pendingOrderValue)} value)');
+    sb.writeln(
+        'Cancelled (7d): $cancelledLast7Days (${cancellationRatePercent}% rate)');
     sb.writeln();
     sb.writeln('MENU PROFITABILITY (menu-costing estimates)');
     sb.writeln('Highest profit: $highestProfitItem');
     if (menuHighestProfit.isNotEmpty) {
-      sb.writeln('Top profit items: ${menuHighestProfit.take(3).map((i) => "${i['name']} profit \u20B1${_fmt(_n(i['profit']))} (${_fmt(_n(i['marginPercent']))}%)").join(' | ')}');
+      sb.writeln(
+          'Top profit items: ${menuHighestProfit.take(3).map((i) => "${i['name']} profit \u20B1${_fmt(_n(i['profit']))} (${_fmt(_n(i['marginPercent']))}%)").join(' | ')}');
     }
     sb.writeln('Lowest profit: $lowestProfitItem');
     if (menuLowestProfit.isNotEmpty) {
-      sb.writeln('Low profit items: ${menuLowestProfit.take(3).map((i) => "${i['name']} profit \u20B1${_fmt(_n(i['profit']))} (${_fmt(_n(i['marginPercent']))}%)").join(' | ')}');
+      sb.writeln(
+          'Low profit items: ${menuLowestProfit.take(3).map((i) => "${i['name']} profit \u20B1${_fmt(_n(i['profit']))} (${_fmt(_n(i['marginPercent']))}%)").join(' | ')}');
     }
     sb.writeln();
     sb.writeln('BEST SELLERS');
     sb.writeln('Today        : $todayBestSeller ($todayBestSellerQty sold)');
-    sb.writeln('Last 30 days : $overallBestSeller ($overallBestSellerQty sold, \u20B1${_fmt(overallBestSellerRevenue)} revenue)');
+    sb.writeln(
+        'Last 30 days : $overallBestSeller ($overallBestSellerQty sold, \u20B1${_fmt(overallBestSellerRevenue)} revenue)');
     if (topFiveItems.isNotEmpty) {
-      sb.writeln('Top 5 items  : ${topFiveItems.map((i) => "${i['name']} (${i['qty']})").join(', ')}');
+      sb.writeln(
+          'Top 5 items  : ${topFiveItems.map((i) => "${i['name']} (${i['qty']})").join(', ')}');
     }
     sb.writeln();
     sb.writeln('INVENTORY KPIs');
-    sb.writeln('Tracked value: \u20B1${_fmt(totalInventoryValue)} | low: $lowStockCount | critical: $criticalStockCount');
-    sb.writeln('Waste: \u20B1${_fmt(inventoryWasteCost)} (qty ${_fmt(inventoryWasteQty)})');
-    sb.writeln('Consumption: ${hasActualInventoryConsumption ? "\u20B1${_fmt(inventoryConsumptionCost)} (qty ${_fmt(inventoryConsumptionQty)})" : "N/A (no sale-consumption records)"}');
+    sb.writeln(
+        'Tracked value: \u20B1${_fmt(totalInventoryValue)} | low: $lowStockCount | critical: $criticalStockCount');
+    sb.writeln(
+        'Waste: \u20B1${_fmt(inventoryWasteCost)} (qty ${_fmt(inventoryWasteQty)})');
+    sb.writeln(
+        'Consumption: ${hasActualInventoryConsumption ? "\u20B1${_fmt(inventoryConsumptionCost)} (qty ${_fmt(inventoryConsumptionQty)})" : "N/A (no sale-consumption records)"}');
     if (lowStockItems.isNotEmpty) {
-      sb.writeln('Low stock    : ${lowStockItems.take(5).map((i) => "${i['name']} (${_fmt(_n(i['currentStock']))}/${_fmt(_n(i['minStock']))} ${i['unit']})").join(', ')}');
+      sb.writeln(
+          'Low stock    : ${lowStockItems.take(5).map((i) => "${i['name']} (${_fmt(_n(i['currentStock']))}/${_fmt(_n(i['minStock']))} ${i['unit']})").join(', ')}');
     }
     sb.writeln();
     sb.writeln('PAYABLES');
-    sb.writeln('Outstanding: \u20B1${_fmt(outstandingPayables)} | overdue: \u20B1${_fmt(overduePayables)}');
-    sb.writeln('Bills due - today: $payablesDueToday, this week: $payablesDueWeek, this month: $payablesDueMonth');
+    sb.writeln(
+        'Outstanding: \u20B1${_fmt(outstandingPayables)} | overdue: \u20B1${_fmt(overduePayables)}');
+    sb.writeln(
+        'Bills due - today: $payablesDueToday, this week: $payablesDueWeek, this month: $payablesDueMonth');
     sb.writeln();
     sb.writeln('FORECAST ($forecastLabel)');
-    sb.writeln('7-day revenue: \u20B1${_fmt(forecastRevenue7d)} | est. ingredient cost: \u20B1${_fmt(forecastIngredientCost7d)} | est. profit: \u20B1${_fmt(forecastProfit7d)}');
+    sb.writeln(
+        '7-day revenue: \u20B1${_fmt(forecastRevenue7d)} | est. ingredient cost: \u20B1${_fmt(forecastIngredientCost7d)} | est. profit: \u20B1${_fmt(forecastProfit7d)}');
     if (salesForecast.isNotEmpty) {
       for (final day in salesForecast.take(7)) {
-        sb.writeln('${day['dayName']} ${day['date']}: \u20B1${_fmt(_n(day['predictedRevenue']))} predicted${day['isWeekend'] == true ? ' (weekend)' : ''}');
+        sb.writeln(
+            '${day['dayName']} ${day['date']}: \u20B1${_fmt(_n(day['predictedRevenue']))} predicted${day['isWeekend'] == true ? ' (weekend)' : ''}');
       }
     }
-    if (dailyPeriodSummary.isNotEmpty) sb.writeln('Daily summary: net \u20B1${_fmt(_n(dailyPeriodSummary['revenue']))}, orders ${dailyPeriodSummary['orders'] ?? 0}');
-    if (weeklyPeriodSummary.isNotEmpty) sb.writeln('Weekly summary: net \u20B1${_fmt(_n(weeklyPeriodSummary['revenue']))}, orders ${weeklyPeriodSummary['orders'] ?? 0}');
-    if (yearlyPeriodSummary.isNotEmpty) sb.writeln('Yearly/YTD summary: net \u20B1${_fmt(_n(yearlyPeriodSummary['revenue']))}, orders ${yearlyPeriodSummary['orders'] ?? 0}');
+    if (dailyPeriodSummary.isNotEmpty)
+      sb.writeln(
+          'Daily summary: net \u20B1${_fmt(_n(dailyPeriodSummary['revenue']))}, orders ${dailyPeriodSummary['orders'] ?? 0}');
+    if (weeklyPeriodSummary.isNotEmpty)
+      sb.writeln(
+          'Weekly summary: net \u20B1${_fmt(_n(weeklyPeriodSummary['revenue']))}, orders ${weeklyPeriodSummary['orders'] ?? 0}');
+    if (yearlyPeriodSummary.isNotEmpty)
+      sb.writeln(
+          'Yearly/YTD summary: net \u20B1${_fmt(_n(yearlyPeriodSummary['revenue']))}, orders ${yearlyPeriodSummary['orders'] ?? 0}');
     sb.writeln();
     sb.writeln('TIMING & TRENDS');
     sb.writeln('Peak hour    : $peakHour ($peakHourOrderCount orders avg)');
@@ -312,6 +346,8 @@ class BusinessContext {
   }
 
   static String _fmt(double v) => v.toStringAsFixed(2);
-  static double _n(dynamic v) => v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
-  static String _sign(double v) => v >= 0 ? '+${v.toStringAsFixed(1)}' : v.toStringAsFixed(1);
+  static double _n(dynamic v) =>
+      v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
+  static String _sign(double v) =>
+      v >= 0 ? '+${v.toStringAsFixed(1)}' : v.toStringAsFixed(1);
 }

@@ -198,7 +198,7 @@ class _SummaryCard extends StatelessWidget {
           ]),
           const SizedBox(height: 16),
           _SummaryTile(
-            label: 'Weekly payouts',
+            label: 'Total payouts',
             value: fmt.money(summary.paid),
             color: AppTheme.sageSuccess,
           ),
@@ -267,12 +267,26 @@ class _PayoutRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final weekStart = (payout['weekStart'] ?? '').toString().trim();
+    final type = (payout['type'] ?? 'weekly').toString().trim().toLowerCase();
+    final periodStart =
+        (payout['periodStart'] ?? payout['weekStart'] ?? '').toString().trim();
+    final periodEnd = (payout['periodEnd'] ?? '').toString().trim();
+    final daysPaid = payout['daysPaid'] is num
+        ? (payout['daysPaid'] as num).toInt()
+        : int.tryParse((payout['daysPaid'] ?? '').toString()) ?? 0;
     final amount = (payout['amount'] as num?)?.toDouble() ?? 0.0;
     final paidBy = (payout['paidByName'] ?? '').toString().trim();
     final paidAt = _formatDate(payout['paidAt'] ?? payout['createdAt']);
+    final title = periodStart.isEmpty
+        ? 'Unknown period'
+        : type == 'daily'
+            ? (periodEnd.isEmpty || periodEnd == periodStart
+                ? periodStart
+                : '$periodStart to $periodEnd')
+            : 'Week of $periodStart';
     final details = <String>[
-      'Weekly payout',
+      type == 'daily' ? 'Daily payout' : 'Weekly payout',
+      if (daysPaid > 0) '$daysPaid ${daysPaid == 1 ? 'day' : 'days'}',
       if (paidBy.isNotEmpty) 'by $paidBy',
       if (paidAt.isNotEmpty) paidAt,
     ];
@@ -290,7 +304,7 @@ class _PayoutRow extends StatelessWidget {
           child: Icon(Icons.payments_outlined, color: Colors.white),
         ),
         title: Text(
-          weekStart.isEmpty ? 'Unknown week' : 'Week of $weekStart',
+          title,
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
         subtitle: Text(details.join(' · ')),
@@ -307,12 +321,13 @@ class _PayoutRow extends StatelessWidget {
 }
 
 int _comparePayouts(Map<String, dynamic> a, Map<String, dynamic> b) {
-  final byWeek = (b['weekStart'] ?? '').toString().compareTo(
-        (a['weekStart'] ?? '').toString(),
-      );
-  if (byWeek != 0) return byWeek;
-  return _paidAtMillis(b).compareTo(_paidAtMillis(a));
+  final byPaidAt = _paidAtMillis(b).compareTo(_paidAtMillis(a));
+  if (byPaidAt != 0) return byPaidAt;
+  return _periodStart(b).compareTo(_periodStart(a));
 }
+
+String _periodStart(Map<String, dynamic> payout) =>
+    (payout['periodStart'] ?? payout['weekStart'] ?? '').toString();
 
 int _paidAtMillis(Map<String, dynamic> payout) {
   final value = payout['paidAt'] ?? payout['createdAt'];

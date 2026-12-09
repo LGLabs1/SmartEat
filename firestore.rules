@@ -242,16 +242,18 @@ service cloud.firestore {
     function notificationVisibleToUser(notification) {
       return notification.eateryId == userEateryId()
         && (
-          isPrivilegedNotificationUser()
-          || ('type' in notification && notification.type == 'order_created')
-        )
-        && (
           (notification.targetUids is list
             && request.auth.uid in notification.targetUids)
-          || (notification.allowedRoles is list
-            && notification.allowedRoles.hasAny(notificationRolesForUser()))
-          || (!('allowedRoles' in notification)
-            && legacyNotificationVisible(notification))
+          || (
+            (isPrivilegedNotificationUser()
+              || ('type' in notification && notification.type == 'order_created'))
+            && (
+              (notification.allowedRoles is list
+                && notification.allowedRoles.hasAny(notificationRolesForUser()))
+              || (!('allowedRoles' in notification)
+                && legacyNotificationVisible(notification))
+            )
+          )
         );
     }
 
@@ -301,12 +303,15 @@ service cloud.firestore {
         ];
     }
 
-    // NEW: Staff/admin can complete orders
-    function isOrderCompleteUpdate(eateryId) {
-      return resource.data.status == 'pending'
-        && isEateryImmutableUpdate(eateryId)
+    function isOrderUpdateCommon(eateryId) {
+      return isEateryImmutableUpdate(eateryId)
         && isCreatedByImmutableOnUpdate()
-        && hasValidOrderValues(request.resource.data)
+        && hasValidOrderValues(request.resource.data);
+    }
+
+    // Staff/admin can complete orders
+    function isOrderCompleteChange() {
+      return resource.data.status == 'pending'
         && request.resource.data.status == 'completed'
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'status',
@@ -320,7 +325,7 @@ service cloud.firestore {
         ]);
     }
 
-    // NEW: Staff/admin can toggle menu availability (isAvailable only)
+    // NEW: Admins can toggle availability without touching stock fields.
     function isMenuAvailabilityToggleUpdate(eateryId) {
       return request.resource.data.diff(resource.data).changedKeys().hasOnly([
         'isAvailable',
@@ -328,11 +333,8 @@ service cloud.firestore {
       ]);
     }
 
-    function isPendingOrderAppendUpdate(eateryId) {
+    function isPendingOrderAppendChange() {
       return resource.data.status == 'pending'
-        && isEateryImmutableUpdate(eateryId)
-        && isCreatedByImmutableOnUpdate()
-        && hasValidOrderValues(request.resource.data)
         && request.resource.data.status == resource.data.status
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'items',
@@ -341,11 +343,8 @@ service cloud.firestore {
         ]);
     }
 
-    function isPendingOrderVoidOrPartialVoidUpdate(eateryId) {
+    function isPendingOrderVoidOrPartialVoidChange() {
       return resource.data.status == 'pending'
-        && isEateryImmutableUpdate(eateryId)
-        && isCreatedByImmutableOnUpdate()
-        && hasValidOrderValues(request.resource.data)
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'items',
           'totalAmount',
@@ -359,7 +358,10 @@ service cloud.firestore {
         && (request.resource.data.status == 'pending' || request.resource.data.status == 'voided');
     }
 
-    // UPDATED: removed dependency on menu doc having eateryId field
+    // UPDATED: removed dependency on menu doc having eateryId field.
+    // Staff may adjust availableServings and may auto-disable an item only
+    // when its servings reach zero. Enabling and the inventory link are
+    // admin-only fields.
     function isMenuStockOnlyUpdate(eateryId) {
       return (!('eateryId' in resource.data) || resource.data.eateryId == eateryId)
         && (!('createdBy' in resource.data)
@@ -371,9 +373,13 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'availableServings',
           'isAvailable',
-          'updatedAt',
-          'inventoryItemId'
-        ]);
+          'updatedAt'
+        ])
+        && (
+          !('isAvailable' in request.resource.data.diff(resource.data).changedKeys())
+          || (request.resource.data.availableServings == 0
+            && request.resource.data.isAvailable == false)
+        );
     }
 
     // UPDATED: removed dependency on inventory doc having eateryId field
@@ -523,12 +529,12 @@ service cloud.firestore {
         && eateryId == userEateryId()
         && resource.data.eateryId == eateryId;
 
-      // Staff/admin stock-only updates (includes servings, isAvailable, inventory link)
+      // Staff/admin stock-only updates (servings only for staff)
       allow update: if canAccessEatery(eateryId)
         && isMenuStockOnlyUpdate(eateryId);
 
-      // NEW: Staff/admin can toggle availability (isAvailable field only)
-      allow update: if canAccessEatery(eateryId)
+      // Admins can toggle availability (isAvailable field only)
+      allow update: if isEateryAdmin(eateryId)
         && isMenuAvailabilityToggleUpdate(eateryId);
     }
 
@@ -546,24 +552,20 @@ service cloud.firestore {
         && request.resource.data.status in ['pending', 'completed']
         && hasValidOrderValues(request.resource.data);
 
-      // Server-authoritative total recalculation is a follow-up; until then
-      // admin edits must still keep the identity and bounds of the order.
-      allow update: if isEateryAdmin(eateryId)
-        && isEateryImmutableUpdate(eateryId)
-        && isCreatedByImmutableOnUpdate()
-        && hasValidOrderValues(request.resource.data);
-
-      // Staff/admin: append items to pending orders
-      allow update: if canAccessEatery(eateryId)
-        && isPendingOrderAppendUpdate(eateryId);
-
-      // Staff/admin: void/partial void on pending orders
-      allow update: if canAccessEatery(eateryId)
-        && isPendingOrderVoidOrPartialVoidUpdate(eateryId);
-
-      // NEW: Staff/admin: complete orders
-      allow update: if canAccessEatery(eateryId)
-        && isOrderCompleteUpdate(eateryId);
+      // Admins may edit any order. Staff may append, void/partial void, or
+      // complete pending orders. All paths keep identity and bounds intact.
+      allow update: if isOrderUpdateCommon(eateryId)
+        && (
+          isEateryAdmin(eateryId)
+          || (
+            canAccessEatery(eateryId)
+            && (
+              isPendingOrderAppendChange()
+              || isPendingOrderVoidOrPartialVoidChange()
+              || isOrderCompleteChange()
+            )
+          )
+        );
 
       allow delete: if isAdmin()
         && eateryId == userEateryId();
@@ -682,8 +684,10 @@ service cloud.firestore {
         && request.resource.data.uid == uid
         && request.resource.data.uid is string
         && request.resource.data.dailyRate is number
-        && (!('halfDayMultiplier' in request.resource.data)
-          || request.resource.data.halfDayMultiplier is number);
+        && (!('fullDayHours' in request.resource.data)
+          || (request.resource.data.fullDayHours is number
+            && request.resource.data.fullDayHours > 0
+            && request.resource.data.fullDayHours <= 24));
       allow update: if isAdmin()
         && eateryId == userEateryId()
         && resource.data.eateryId == eateryId
@@ -691,8 +695,10 @@ service cloud.firestore {
         && request.resource.data.uid == uid
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.dailyRate is number
-        && (!('halfDayMultiplier' in request.resource.data)
-          || request.resource.data.halfDayMultiplier is number);
+        && (!('fullDayHours' in request.resource.data)
+          || (request.resource.data.fullDayHours is number
+            && request.resource.data.fullDayHours > 0
+            && request.resource.data.fullDayHours <= 24));
       allow delete: if false;
     }
 
@@ -761,7 +767,8 @@ service cloud.firestore {
     }
 
     match /eateries/{eateryId}/notifications/{docId} {
-      allow read: if canAccessEatery(eateryId);
+      allow read: if canAccessEatery(eateryId)
+        && notificationVisibleToUser(resource.data);
       allow create: if isApprovedStaff()
         && isEateryScopedWrite(eateryId)
         && hasValidNotificationPayload(request.resource.data)
@@ -1034,6 +1041,7 @@ service cloud.firestore {
       allow read: if (isAdmin() && eateryId == userEateryId())
         || (canAccessEatery(eateryId) && resource.data.uid == request.auth.uid);
       // Only admins may record payouts, and only on their own behalf.
+      // New payouts are daily bundles. Legacy weekly payouts remain valid.
       allow create: if isAdmin()
         && eateryId == userEateryId()
         && request.resource.data.eateryId == eateryId
@@ -1042,8 +1050,22 @@ service cloud.firestore {
         && request.resource.data.amount is number
         && request.resource.data.amount >= 0
         && request.resource.data.paidByUid == request.auth.uid
-        && (!('type' in request.resource.data)
-          || request.resource.data.type == 'weekly');
+        && (
+          request.resource.data.type == 'weekly'
+          || (
+            request.resource.data.type == 'daily'
+            && request.resource.data.periodStart is string
+            && request.resource.data.periodEnd is string
+            && request.resource.data.periodStart == request.resource.data.weekStart
+            && request.resource.data.paidDates is list
+            && request.resource.data.paidDates.size() > 0
+            && request.resource.data.paidDates.size() <= 100
+            && request.resource.data.daysPaid is number
+            && request.resource.data.daysPaid == request.resource.data.paidDates.size()
+            && request.resource.data.dailyRate is number
+            && request.resource.data.dailyRate >= 0
+          )
+        );
       allow update: if isAdmin()
         && eateryId == userEateryId()
         && resource.data.eateryId == eateryId
@@ -1096,7 +1118,9 @@ service cloud.firestore {
           'orderAlertsEnabled',
           'attendanceRemindersEnabled',
           'billReminderDays',
-          'currencySymbol',
+          'quietHoursEnabled',
+          'quietHoursStart',
+          'quietHoursEnd',
           'updatedAt'
         ]);
 
@@ -1112,7 +1136,9 @@ service cloud.firestore {
           'orderAlertsEnabled',
           'attendanceRemindersEnabled',
           'billReminderDays',
-          'currencySymbol',
+          'quietHoursEnabled',
+          'quietHoursStart',
+          'quietHoursEnd',
           'updatedAt'
         ]);
 

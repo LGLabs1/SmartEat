@@ -11,6 +11,8 @@ class InlineErrorBanner extends StatelessWidget {
     this.operationContext,
     this.onRetry,
     this.actionLabel,
+    this.onSecondaryAction,
+    this.secondaryActionLabel,
   }) : assert(
           message != null || error != null,
           'Provide either message or error',
@@ -22,6 +24,8 @@ class InlineErrorBanner extends StatelessWidget {
   final String? operationContext;
   final VoidCallback? onRetry;
   final String? actionLabel;
+  final VoidCallback? onSecondaryAction;
+  final String? secondaryActionLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -81,24 +85,46 @@ class InlineErrorBanner extends StatelessWidget {
                     ),
                   ),
                 ],
-                if (onRetry != null) ...[
+                if (onRetry != null || onSecondaryAction != null) ...[
                   const SizedBox(height: 4),
                   Align(
                     alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: onRetry,
-                      style: TextButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      child: Text(
-                        actionLabel ?? 'Retry',
-                        style: TextStyle(
-                          color: color,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
+                    child: Wrap(
+                      spacing: 12,
+                      children: [
+                        if (onRetry != null)
+                          TextButton(
+                            onPressed: onRetry,
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              actionLabel ?? 'Retry',
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        if (onSecondaryAction != null)
+                          TextButton(
+                            onPressed: onSecondaryAction,
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.zero,
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              secondaryActionLabel ?? 'Action',
+                              style: TextStyle(
+                                color: color,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],

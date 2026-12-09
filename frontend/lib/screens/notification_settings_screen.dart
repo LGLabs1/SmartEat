@@ -27,6 +27,9 @@ class _NotificationSettingsScreenState
   bool _orderAlertsEnabled = true;
   bool _attendanceRemindersEnabled = true;
   int _billReminderDays = 3;
+  bool _quietHoursEnabled = false;
+  String _quietHoursStart = '22:00';
+  String _quietHoursEnd = '07:00';
 
   @override
   void initState() {
@@ -49,6 +52,9 @@ class _NotificationSettingsScreenState
       _attendanceRemindersEnabled =
           _notificationService.attendanceRemindersEnabled;
       _billReminderDays = _notificationService.billReminderDays;
+      _quietHoursEnabled = _notificationService.quietHoursEnabled;
+      _quietHoursStart = _notificationService.quietHoursStart;
+      _quietHoursEnd = _notificationService.quietHoursEnd;
       _isLoading = false;
       _hasLoaded = true;
     });
@@ -83,6 +89,18 @@ class _NotificationSettingsScreenState
           await _notificationService.setBillReminderDays(value as int);
           setState(() => _billReminderDays = value);
           break;
+        case 'quietHours':
+          await _notificationService.setQuietHoursEnabled(value as bool);
+          setState(() => _quietHoursEnabled = value);
+          break;
+        case 'quietHoursStart':
+          await _notificationService.setQuietHoursStart(value as String);
+          setState(() => _quietHoursStart = value);
+          break;
+        case 'quietHoursEnd':
+          await _notificationService.setQuietHoursEnd(value as String);
+          setState(() => _quietHoursEnd = value);
+          break;
       }
     } catch (_) {
       if (mounted) {
@@ -93,6 +111,24 @@ class _NotificationSettingsScreenState
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
+  }
+
+  Future<void> _pickQuietTime({required bool start}) async {
+    final raw = start ? _quietHoursStart : _quietHoursEnd;
+    final parts = raw.split(':');
+    final initial = TimeOfDay(
+      hour: int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 22,
+      minute: int.tryParse(parts.length > 1 ? parts[1] : '') ?? 0,
+    );
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: initial,
+      helpText: start ? 'Quiet hours start' : 'Quiet hours end',
+    );
+    if (picked == null || !mounted) return;
+    final value = '${picked.hour.toString().padLeft(2, '0')}:'
+        '${picked.minute.toString().padLeft(2, '0')}';
+    await _updateSetting(start ? 'quietHoursStart' : 'quietHoursEnd', value);
   }
 
   Future<void> _testNotification(String type) async {
@@ -106,6 +142,7 @@ class _NotificationSettingsScreenState
           source: 'inventory',
           audience: 'admin',
           dedupeKey: 'test_low_stock_${DateTime.now().millisecondsSinceEpoch}',
+          bypassQuietHours: true,
         );
         break;
       case 'bill':
@@ -117,6 +154,7 @@ class _NotificationSettingsScreenState
           source: 'payable',
           audience: 'admin',
           dedupeKey: 'test_bill_${DateTime.now().millisecondsSinceEpoch}',
+          bypassQuietHours: true,
         );
         break;
       case 'order':
@@ -128,6 +166,7 @@ class _NotificationSettingsScreenState
           source: 'orders',
           audience: 'all',
           dedupeKey: 'test_order_${DateTime.now().millisecondsSinceEpoch}',
+          bypassQuietHours: true,
         );
         break;
       case 'attendance':
@@ -141,6 +180,7 @@ class _NotificationSettingsScreenState
           audience: 'staff',
           targetUids: uid.isEmpty ? const <String>[] : <String>[uid],
           dedupeKey: 'test_attendance_${DateTime.now().millisecondsSinceEpoch}',
+          bypassQuietHours: true,
         );
         break;
     }
@@ -177,7 +217,8 @@ class _NotificationSettingsScreenState
           ],
         ),
         body: _isLoading && !_hasLoaded
-            ? const SkeletonSettings()
+            ? const SkeletonSettings(
+                showIntro: true, toggleCounts: const [1, 4, 3, 4])
             : Stack(
                 children: [
                   ListView(
@@ -305,6 +346,42 @@ class _NotificationSettingsScreenState
                               ),
                             ],
                           ),
+                        ),
+                      ]),
+                      const SizedBox(height: 20),
+                      _buildSectionHeader('Quiet Hours'),
+                      _buildCard([
+                        _buildToggle(
+                          icon: Icons.nightlight_round,
+                          title: 'Quiet Hours',
+                          subtitle:
+                              'Suppress device alerts during this window. The in-app feed still updates.',
+                          value: _quietHoursEnabled,
+                          onChanged: (value) =>
+                              _updateSetting('quietHours', value),
+                          color: AppTheme.sageCyan,
+                        ),
+                        _buildDivider(scheme),
+                        ListTile(
+                          leading: const Icon(Icons.bedtime_outlined),
+                          title: const Text('Starts'),
+                          subtitle: Text(_quietHoursStart),
+                          trailing: const Icon(Icons.chevron_right),
+                          enabled: _quietHoursEnabled,
+                          onTap: _quietHoursEnabled
+                              ? () => _pickQuietTime(start: true)
+                              : null,
+                        ),
+                        _buildDivider(scheme),
+                        ListTile(
+                          leading: const Icon(Icons.wb_sunny_outlined),
+                          title: const Text('Ends'),
+                          subtitle: Text(_quietHoursEnd),
+                          trailing: const Icon(Icons.chevron_right),
+                          enabled: _quietHoursEnabled,
+                          onTap: _quietHoursEnabled
+                              ? () => _pickQuietTime(start: false)
+                              : null,
                         ),
                       ]),
                       const SizedBox(height: 20),

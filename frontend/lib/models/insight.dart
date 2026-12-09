@@ -4,7 +4,8 @@ class Insight {
   final String id;
   final String title;
   final String message;
-  final String page; // 'dashboard', 'inventory', 'orders', 'menu', 'reports', 'general'
+  final String
+      page; // 'dashboard', 'inventory', 'orders', 'menu', 'reports', 'general'
   final bool isImportant;
   final IconData icon;
   final Color color;

@@ -20,6 +20,7 @@ import 'screens/sms_settings_screen.dart';
 import 'screens/notification_settings_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/about_screen.dart';
+import 'utils/staff_utils.dart';
 import 'widgets/ai_side_panel.dart';
 import 'widgets/sage_briefing_card.dart';
 import 'widgets/sage_full_screen.dart';
@@ -179,10 +180,16 @@ class SmartEatApp extends StatelessWidget {
           '/home': (context) => const AuthGate(child: DashboardScreen()),
           '/settings': (context) => Theme(
                 data: AppTheme.dashboardTheme,
-                child: const AuthGate(child: SettingsScreen()),
+                child: const AuthGate(
+                  child: AdminOnly(child: SettingsScreen()),
+                ),
               ),
-          '/settings/sms': (context) =>
-              const AuthGate(child: SmsSettingsScreen()),
+          '/settings/sms': (context) => Theme(
+                data: AppTheme.dashboardTheme,
+                child: const AuthGate(
+                  child: AdminOnly(child: SmsSettingsScreen()),
+                ),
+              ),
           '/settings/notifications': (context) => Theme(
                 data: AppTheme.dashboardTheme,
                 child: const AuthGate(child: NotificationSettingsScreen()),
@@ -310,6 +317,48 @@ class AIAssistantShell extends StatelessWidget {
           },
         ),
       ],
+    );
+  }
+}
+
+class AdminOnly extends StatefulWidget {
+  const AdminOnly({Key? key, required this.child}) : super(key: key);
+
+  final Widget child;
+
+  @override
+  State<AdminOnly> createState() => _AdminOnlyState();
+}
+
+class _AdminOnlyState extends State<AdminOnly> {
+  late final Future<Map<String, dynamic>?> _profileFuture =
+      context.read<AuthProvider>().getCurrentUserProfile();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Map<String, dynamic>?>(
+      future: _profileFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+        if (snapshot.hasError) {
+          return Scaffold(
+            body: Center(
+              child: Text('Failed to verify access: ${snapshot.error}'),
+            ),
+          );
+        }
+        if (!isAdminUser(snapshot.data ?? const <String, dynamic>{})) {
+          return Scaffold(
+            appBar: AppBar(title: const Text('Settings')),
+            body: const Center(child: Text('Admin access required.')),
+          );
+        }
+        return widget.child;
+      },
     );
   }
 }

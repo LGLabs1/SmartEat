@@ -51,7 +51,6 @@ class StaffManagementScreen extends StatefulWidget {
 }
 
 class _StaffManagementScreenState extends State<StaffManagementScreen> {
-  DateTime _weekStart = _startOfWeek(DateTime.now());
   Object? _inlineError;
 
   void _showInlineError(Object error) {
@@ -95,12 +94,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   }
 
   static DateTime _dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
-
-  static DateTime _startOfWeek(DateTime d) {
-    final day = _dateOnly(d);
-    final weekday = day.weekday; // Mon=1
-    return day.subtract(Duration(days: weekday - 1));
-  }
 
   static String _fmtDate(DateTime d) {
     final y = d.year.toString().padLeft(4, '0');
@@ -294,8 +287,10 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         : (userData['position'] ?? '').toString().trim();
     final dailyRate = existing['dailyRate'];
     final rate = dailyRate is num ? dailyRate.toDouble() : 0.0;
-    final halfDayRate = existing['halfDayRate'];
-    final halfRate = halfDayRate is num ? halfDayRate.toDouble() : 0.0;
+    final rawFullDayHours = existing['fullDayHours'];
+    final fullDayHours = rawFullDayHours is num && rawFullDayHours > 0
+        ? rawFullDayHours.toDouble()
+        : null;
     final status = (existing['status'] ?? 'active').toString().trim();
 
     final screenContext = context;
@@ -309,7 +304,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
           joinedDate: joinedDate,
           position: position,
           dailyRate: rate,
-          halfDayRate: halfRate,
+          fullDayHours: fullDayHours,
           status: status,
           onRemove: isAdmin
               ? null
@@ -334,7 +329,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
       isAdmin: isAdmin,
       position: result.position,
       dailyRate: result.dailyRate,
-      halfDayRate: result.halfDayRate,
+      fullDayHours: result.fullDayHours,
       status: result.status,
       createdAt: existing['createdAt'],
     );
@@ -351,7 +346,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     required String uid,
     required Map<String, dynamic> userData,
     required double dailyRate,
-    required double halfDayRate,
   }) async {
     final isAdmin = isAdminUser(userData);
     final profileCollection = isAdmin ? 'admin_profiles' : 'staff_profiles';
@@ -376,7 +370,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
         isAdmin: isAdmin,
         position: position,
         dailyRate: dailyRate,
-        halfDayRate: halfDayRate,
         status: status,
         createdAt: existing['createdAt'],
       );
@@ -409,15 +402,20 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     var loadingExisting = true;
 
     final settings = await AttendanceSettingsService.loadForEatery(eateryId);
+    final fullDayHours = await StaffService.resolveFullDayHours(
+      eateryId: eateryId,
+      uid: uid,
+      settings: settings,
+    );
 
     void recalcUnit() {
       if (timeIn != null && timeOut != null) {
         duration = attendanceShiftDuration(timeIn, timeOut) ?? Duration.zero;
         workUnit = computeAttendanceWorkUnit(
           duration: duration,
-          fullDayHours: settings.fullDayHours,
-          halfDayHours: settings.halfDayHours,
+          fullDayHours: fullDayHours,
         );
+        if (workUnit < 1.0) needsReview = true;
       } else if (timeIn != null) {
         duration = attendanceOpenShiftDuration(timeIn);
       } else {
@@ -604,11 +602,9 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                       ),
                       const SizedBox(height: 12),
                       DropdownButtonFormField<double>(
-                        value:
-                            workUnit >= 1.0 ? 1.0 : (workUnit > 0 ? 0.5 : 0.0),
+                        value: workUnit >= 1.0 ? 1.0 : 0.0,
                         items: const [
                           DropdownMenuItem(value: 1.0, child: Text('Full day')),
-                          DropdownMenuItem(value: 0.5, child: Text('Half day')),
                           DropdownMenuItem(value: 0.0, child: Text('Absent')),
                         ],
                         onChanged: (v) =>
@@ -666,7 +662,7 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
     final selectedDay = _dateOnly(selectedDate);
     final docId = '${eateryId}_${uid}_${_fmtDate(selectedDay)}';
-    final normalizedUnit = workUnit >= 1.0 ? 1.0 : (workUnit > 0 ? 0.5 : 0.0);
+    final normalizedUnit = workUnit >= 1.0 ? 1.0 : 0.0;
     final present = timeIn != null || normalizedUnit > 0;
     final status = timeIn != null
         ? (timeOut != null
@@ -793,19 +789,26 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     BuildContext context, {
     required String eateryId,
     required String uid,
-    required DateTime weekStart,
     required double amount,
+    required double dailyRate,
+    required List<String> paidDates,
+    required String periodStart,
+    required String periodEnd,
     required String userLabel,
     required String adminUid,
     required String adminName,
   }) async {
+    final days = paidDates.length;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
           title: Text('Record payout: $userLabel'),
           content: Text(
-            'Week of ${_fmtDate(weekStart)}\n\nAmount: ${_fmtMoney(amount)}',
+            '$days ${days == 1 ? 'full day' : 'full days'} '
+            '($periodStart${periodStart == periodEnd ? '' : ' to $periodEnd'})\n'
+            'Rate: ${_fmtMoney(dailyRate)}/day\n\n'
+            'Amount: ${_fmtMoney(amount)}',
           ),
           actions: [
             TextButton(
@@ -823,25 +826,29 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
 
     if (confirmed != true) return;
 
-    final weekKey = _fmtDate(weekStart);
     try {
-      final payoutId = await StaffService.recordPayout(
+      final payoutId = await StaffService.recordDailyPayout(
         eateryId: eateryId,
         uid: uid,
-        weekStartKey: weekKey,
         amount: amount,
+        dailyRate: dailyRate,
+        paidDates: paidDates,
+        periodStartKey: periodStart,
+        periodEndKey: periodEnd,
         adminUid: adminUid,
         adminName: adminName,
       );
 
       await ApiService.postPayrollPayoutExpense(
         payoutId: payoutId,
-        weekStart: weekKey,
+        weekStart: periodStart,
         staffUid: uid,
         staffName: userLabel,
         amount: amount,
         paidAt: DateTime.now(),
         paidByName: adminName,
+        periodEnd: periodEnd,
+        daysPaid: days,
       );
 
       if (!context.mounted) return;
@@ -981,25 +988,34 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
             _PayrollTab(
               eateryId: eateryId,
               usersByUid: usersByUid,
-              weekStart: _weekStart,
-              onRecordPayout: (uid, label, amount) => _recordPayout(
+              onRecordPayout: (
+                uid,
+                label,
+                amount,
+                dailyRate,
+                paidDates,
+                periodStart,
+                periodEnd,
+              ) =>
+                  _recordPayout(
                 context,
                 eateryId: eateryId,
                 uid: uid,
-                weekStart: _weekStart,
                 amount: amount,
+                dailyRate: dailyRate,
+                paidDates: paidDates,
+                periodStart: periodStart,
+                periodEnd: periodEnd,
                 userLabel: label,
                 adminUid: adminUid,
                 adminName: adminName,
               ),
-              onSaveRates: (uid, label, dailyRate, halfDayRate) =>
-                  _saveStaffPayRates(
+              onSaveRates: (uid, label, dailyRate) => _saveStaffPayRates(
                 context,
                 eateryId: eateryId,
                 uid: uid,
                 userData: usersByUid[uid] ?? const <String, dynamic>{},
                 dailyRate: dailyRate,
-                halfDayRate: halfDayRate,
               ),
             ),
             _MealsTab(eateryId: eateryId),
@@ -1014,9 +1030,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
     return FutureBuilder<Map<String, dynamic>?>(
       future: _profileFuture,
       builder: (context, profileSnapshot) {
-        final weekEnd = _weekStart.add(const Duration(days: 6));
-        final weekLabel = '${_fmtDate(_weekStart)} to ${_fmtDate(weekEnd)}';
-
         return DefaultTabController(
           length: 4,
           initialIndex: widget.initialTabIndex.clamp(0, 3).toInt(),
@@ -1025,23 +1038,6 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                 ? AppBar(
                     leading: _buildShellLeading(context),
                     title: const Text('Staff Management'),
-                    actions: [
-                      _StaffWeekNav(
-                        weekLabel: weekLabel,
-                        onPrevious: () {
-                          setState(() {
-                            _weekStart =
-                                _weekStart.subtract(const Duration(days: 7));
-                          });
-                        },
-                        onNext: () {
-                          setState(() {
-                            _weekStart =
-                                _weekStart.add(const Duration(days: 7));
-                          });
-                        },
-                      ),
-                    ],
                   )
                 : null,
             body: Column(
@@ -1081,40 +1077,9 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
                       actionLabel: 'Dismiss',
                     ),
                   ),
-                if (!widget.showAppBar)
-                  Material(
-                    color: AppTheme.sagePanel,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
-                            children: [
-                              _StaffWeekNav(
-                                weekLabel: weekLabel,
-                                onBackHandlerChanged:
-                                    widget.onBackHandlerChanged,
-                                onPrevious: () {
-                                  setState(() {
-                                    _weekStart = _weekStart
-                                        .subtract(const Duration(days: 7));
-                                  });
-                                },
-                                onNext: () {
-                                  setState(() {
-                                    _weekStart =
-                                        _weekStart.add(const Duration(days: 7));
-                                  });
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                _StaffTabBackHandler(
+                  onBackHandlerChanged: widget.onBackHandlerChanged,
+                ),
                 Expanded(
                   child: _buildStaffBody(context, profileSnapshot),
                 ),
@@ -1149,24 +1114,16 @@ class _StaffManagementScreenState extends State<StaffManagementScreen> {
   }
 }
 
-class _StaffWeekNav extends StatefulWidget {
-  const _StaffWeekNav({
-    required this.weekLabel,
-    required this.onPrevious,
-    required this.onNext,
-    this.onBackHandlerChanged,
-  });
+class _StaffTabBackHandler extends StatefulWidget {
+  const _StaffTabBackHandler({this.onBackHandlerChanged});
 
-  final String weekLabel;
-  final VoidCallback onPrevious;
-  final VoidCallback onNext;
   final DashboardBackHandlerChanged? onBackHandlerChanged;
 
   @override
-  State<_StaffWeekNav> createState() => _StaffWeekNavState();
+  State<_StaffTabBackHandler> createState() => _StaffTabBackHandlerState();
 }
 
-class _StaffWeekNavState extends State<_StaffWeekNav> {
+class _StaffTabBackHandlerState extends State<_StaffTabBackHandler> {
   TabController? _controller;
   bool _restoringTab = false;
   late final List<int> _tabHistory;
@@ -1225,36 +1182,5 @@ class _StaffWeekNavState extends State<_StaffWeekNav> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (_controller?.index == 1) return const SizedBox.shrink();
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IconButton(
-          tooltip: 'Previous week',
-          onPressed: widget.onPrevious,
-          icon: const Icon(Icons.chevron_left),
-        ),
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Text(
-              widget.weekLabel,
-              style: const TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 12,
-              ),
-            ),
-          ),
-        ),
-        IconButton(
-          tooltip: 'Next week',
-          onPressed: widget.onNext,
-          icon: const Icon(Icons.chevron_right),
-        ),
-        const SizedBox(width: 4),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }

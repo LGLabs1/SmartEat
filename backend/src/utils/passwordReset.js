@@ -94,6 +94,15 @@ function validatePassword(password) {
   if (value.length > PASSWORD_MAX_LENGTH) {
     return `Password must be at most ${PASSWORD_MAX_LENGTH} characters`;
   }
+  if (!/[A-Za-z]/.test(value)) {
+    return 'Password must include at least one letter';
+  }
+  if (!/[0-9]/.test(value)) {
+    return 'Password must include at least one number';
+  }
+  if (!/[^A-Za-z0-9]/.test(value)) {
+    return 'Password must include at least one special character';
+  }
   return null;
 }
 

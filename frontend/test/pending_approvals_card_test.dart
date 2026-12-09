@@ -47,8 +47,7 @@ void main() {
     expect(rejected, ['u2:Ben Santos']);
   });
 
-  testWidgets('renders nothing when there is no pending staff',
-      (tester) async {
+  testWidgets('renders nothing when there is no pending staff', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(

@@ -12,6 +12,12 @@ int _asInt(dynamic value, [int fallback = 0]) {
   return int.tryParse(value?.toString() ?? '') ?? fallback;
 }
 
+int? _asPositiveIntOrNull(dynamic value) {
+  if (value == null) return null;
+  final parsed = value is num ? value.toInt() : int.tryParse(value.toString());
+  return parsed != null && parsed > 0 ? parsed : null;
+}
+
 DateTime _asDate(dynamic value, [DateTime? fallback]) {
   final result = fallback ?? DateTime.now();
   if (value is DateTime) return value;
@@ -60,6 +66,7 @@ class InventoryItem {
   final double safetyStock;
   final double maxStock;
   final int leadTimeDays;
+  final int? shelfLifeDays;
   final double unitCost;
   final double lastPurchaseCost;
   final double avgCost;
@@ -94,6 +101,7 @@ class InventoryItem {
     this.safetyStock = 0.0,
     this.maxStock = 0.0,
     this.leadTimeDays = 0,
+    this.shelfLifeDays,
     required this.unitCost,
     this.lastPurchaseCost = 0.0,
     this.avgCost = 0.0,
@@ -135,6 +143,7 @@ class InventoryItem {
       safetyStock: _asDouble(json['safetyStock']),
       maxStock: _asDouble(json['maxStock']),
       leadTimeDays: _asInt(json['leadTimeDays']),
+      shelfLifeDays: _asPositiveIntOrNull(json['shelfLifeDays']),
       unitCost: _asDouble(json['unitCost']),
       lastPurchaseCost: _asDouble(json['lastPurchaseCost']),
       avgCost: _asDouble(json['avgCost']),
@@ -194,6 +203,7 @@ class InventoryItem {
         'safetyStock': safetyStock,
         'maxStock': maxStock,
         'leadTimeDays': leadTimeDays,
+        if (shelfLifeDays != null) 'shelfLifeDays': shelfLifeDays,
         'unitCost': unitCost,
         'lastPurchaseCost': lastPurchaseCost,
         'avgCost': avgCost,
@@ -237,6 +247,7 @@ class InventoryItem {
     double? safetyStock,
     double? maxStock,
     int? leadTimeDays,
+    int? shelfLifeDays,
     double? unitCost,
     double? lastPurchaseCost,
     double? avgCost,
@@ -271,6 +282,7 @@ class InventoryItem {
       safetyStock: safetyStock ?? this.safetyStock,
       maxStock: maxStock ?? this.maxStock,
       leadTimeDays: leadTimeDays ?? this.leadTimeDays,
+      shelfLifeDays: shelfLifeDays ?? this.shelfLifeDays,
       unitCost: unitCost ?? this.unitCost,
       lastPurchaseCost: lastPurchaseCost ?? this.lastPurchaseCost,
       avgCost: avgCost ?? this.avgCost,

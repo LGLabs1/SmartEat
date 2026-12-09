@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import '../config/app_version.dart';
 import '../services/attendance_settings_service.dart';
 import '../services/bluetooth_printer_service.dart';
@@ -29,33 +28,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Map<String, dynamic>? _eateryDetails;
   String? _eateryDetailsError;
 
-  // Business settings
-  String _currencySymbol = '\u20B1';
-  String _dateFormat = 'MM/dd/yyyy';
-  bool _darkMode = false;
-  bool _autoRefresh = true;
-  int _sessionTimeout = 30; // minutes
-
-  // POS settings
-  bool _requirePaymentConfirmation = true;
-  bool _showTaxBreakdown = true;
-  double _defaultTaxRate = 0.12; // 12% VAT
-
   // Receipt printing settings (eatery-wide, persisted via
   // PosSettingsService)
   bool _receiptPrintingEnabled = false;
+  bool _autoPrintReceiptEnabled = true;
+  String _receiptFooter = 'Powered by SmartEat';
   BluetoothPrinterDevice? _savedPrinter;
   bool _printerConnected = false;
   bool _printerLoading = false;
 
-  // Inventory settings
-  bool _lowStockWarnings = true;
-  int _lowStockThreshold = 10;
-  bool _autoDeductStock = true;
-
   // Attendance settings (eatery-wide, admin-write)
   double _fullDayHours = 8;
-  double _halfDayHours = 4;
   int _graceMinutes = 10;
   String _scheduledStart = '';
 
@@ -72,7 +55,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _initialize() async {
     await Future.wait<void>([
-      _loadBusinessSettings(),
       _loadPosSettings(),
       _loadPrinter(),
       _loadAttendanceSettings(),
@@ -307,84 +289,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  static const Set<String> _validCurrencySymbols = {'\u20B1', r'$', '\u20AC'};
-
-  Future<void> _loadBusinessSettings() async {
-    try {
-      var uid = context.read<AuthProvider>().user?.uid;
-      if (uid == null || uid.isEmpty) {
-        // Auth state may still be initializing on web refresh; wait briefly and retry
-        await Future.delayed(const Duration(milliseconds: 150));
-        if (!mounted) return;
-        uid = context.read<AuthProvider>().user?.uid;
-      }
-      if (uid == null || uid.isEmpty) return;
-      final doc = await FirebaseFirestore.instance
-          .collection('user_preferences')
-          .doc(uid)
-          .get();
-      final symbol = (doc.data()?['currencySymbol'] ?? '').toString().trim();
-      if (!mounted) return;
-      if (symbol.isEmpty) return;
-      setState(() {
-        // Fall back to peso if the stored symbol is not one of the known items,
-        // otherwise the DropdownButton assertion fails.
-        _currencySymbol =
-            _validCurrencySymbols.contains(symbol) ? symbol : '\u20B1';
-      });
-    } catch (_) {
-      // Ignore settings load failures
-    }
-  }
-
-  Future<void> _saveCurrencySymbol(String symbol) async {
-    try {
-      final uid = context.read<AuthProvider>().user?.uid;
-      if (uid == null || uid.isEmpty) return;
-      await FirebaseFirestore.instance
-          .collection('user_preferences')
-          .doc(uid)
-          .set({'currencySymbol': symbol.trim()}, SetOptions(merge: true));
-    } catch (_) {
-      // Ignore save failures
-    }
-  }
-
   Future<void> _loadPosSettings() async {
     try {
       final settings = await PosSettingsService.load();
       if (!mounted) return;
       setState(() {
         _receiptPrintingEnabled = settings.receiptPrintingEnabled;
+        _autoPrintReceiptEnabled = settings.autoPrintReceiptEnabled;
+        _receiptFooter = settings.receiptFooter;
       });
     } catch (_) {
       // Defaults stay in effect; the section still renders.
     }
   }
 
-  Future<void> _updateReceiptSetting({
+  Future<void> _updateReceiptSettings({
     bool? receiptPrintingEnabled,
+    bool? autoPrintReceiptEnabled,
+    String? receiptFooter,
   }) async {
     final previousEnabled = _receiptPrintingEnabled;
+    final previousAutoPrint = _autoPrintReceiptEnabled;
+    final previousFooter = _receiptFooter;
     setState(() {
       if (receiptPrintingEnabled != null) {
         _receiptPrintingEnabled = receiptPrintingEnabled;
+      }
+      if (autoPrintReceiptEnabled != null) {
+        _autoPrintReceiptEnabled = autoPrintReceiptEnabled;
+      }
+      if (receiptFooter != null) {
+        _receiptFooter = receiptFooter.trim();
       }
     });
     try {
       await PosSettingsService.save(PosSettings(
         receiptPrintingEnabled: _receiptPrintingEnabled,
+        autoPrintReceiptEnabled: _autoPrintReceiptEnabled,
+        receiptFooter: _receiptFooter,
       ));
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _receiptPrintingEnabled = previousEnabled;
+        _autoPrintReceiptEnabled = previousAutoPrint;
+        _receiptFooter = previousFooter;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('Could not save the receipt setting. Try again.')),
       );
     }
+  }
+
+  Future<void> _editReceiptFooter() async {
+    final controller = TextEditingController(text: _receiptFooter);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Receipt footer'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          maxLength: 80,
+          decoration: const InputDecoration(
+            hintText: PosSettings.defaultReceiptFooter,
+            helperText: 'Leave blank to use the default footer.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || !mounted) return;
+    final trimmed = value.trim();
+    await _updateReceiptSettings(
+      receiptFooter:
+          trimmed.isEmpty ? PosSettings.defaultReceiptFooter : trimmed,
+    );
   }
 
   Future<void> _loadPrinter() async {
@@ -455,7 +446,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _fullDayHours = settings.fullDayHours;
-        _halfDayHours = settings.halfDayHours;
         _graceMinutes = settings.graceMinutes;
         _scheduledStart = settings.scheduledStart;
       });
@@ -466,25 +456,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _updateAttendanceSettings({
     double? fullDayHours,
-    double? halfDayHours,
     int? graceMinutes,
     String? scheduledStart,
   }) async {
     final nextFull = fullDayHours ?? _fullDayHours;
-    var nextHalf = halfDayHours ?? _halfDayHours;
-    if (nextHalf > nextFull) nextHalf = nextFull;
     final nextGrace = graceMinutes ?? _graceMinutes;
     final nextStart = scheduledStart ?? _scheduledStart;
     setState(() {
       _fullDayHours = nextFull;
-      _halfDayHours = nextHalf;
       _graceMinutes = nextGrace;
       _scheduledStart = nextStart;
     });
     try {
       await AttendanceSettingsService.save(AttendanceSettings(
         fullDayHours: nextFull,
-        halfDayHours: nextHalf,
         graceMinutes: nextGrace,
         scheduledStart: nextStart,
       ));
@@ -535,7 +520,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           actions: const [SageHeaderButton(), SizedBox(width: 8)],
         ),
         body: _isLoading
-            ? const SkeletonSettings()
+            ? const SkeletonSettings(
+                showIntro: false, toggleCounts: const [1, 1, 2, 2, 2, 2])
             : ListView(
                 padding: const EdgeInsets.fromLTRB(
                   AppTheme.pagePadding,
@@ -558,11 +544,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _buildSectionHeader('SMS Alerts'),
                     _buildSmsSettingsCard(),
                   ],
-                  const SizedBox(height: 24),
-
-                  // Business Settings Section
-                  _buildSectionHeader('Business Settings'),
-                  _buildBusinessSettingsCard(),
                   if (_isAdmin) ...[
                     const SizedBox(height: 24),
                     _buildSectionHeader('Attendance'),
@@ -570,29 +551,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                   const SizedBox(height: 24),
 
-                  // POS Settings Section
-                  _buildSectionHeader('POS Settings'),
-                  _buildPOSSettingsCard(),
-                  const SizedBox(height: 24),
-
                   // Receipt Printing Section
-                  _buildSectionHeader('Receipt Printing'),
+                  _buildSectionHeader('Receipt & POS'),
                   _buildReceiptPrintingCard(),
                   const SizedBox(height: 24),
 
-                  // Inventory Settings Section
-                  _buildSectionHeader('Inventory Settings'),
-                  _buildInventorySettingsCard(),
-                  const SizedBox(height: 24),
-
-                  // App Settings Section
-                  _buildSectionHeader('App Settings'),
-                  _buildAppSettingsCard(),
-                  const SizedBox(height: 32),
-
-                  // Danger Zone
-                  _buildSectionHeader('Danger Zone'),
-                  _buildDangerZoneCard(),
+                  // About Section
+                  _buildSectionHeader('About'),
+                  _buildAboutCard(),
                 ],
               ),
       ),
@@ -717,107 +683,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildBusinessSettingsCard() {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        children: [
-          ListTile(
-            leading: const Icon(Icons.attach_money),
-            title: const Text('Currency Symbol'),
-            trailing: DropdownButton<String>(
-              value: _currencySymbol,
-              underline: const SizedBox(),
-              items: const [
-                DropdownMenuItem(value: '₱', child: Text('₱ PHP')),
-                DropdownMenuItem(value: r'$', child: Text(r'$ USD')),
-                DropdownMenuItem(value: '€', child: Text('€ EUR')),
-              ],
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() => _currencySymbol = value);
-                  _saveCurrencySymbol(value);
-                }
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.calendar_today),
-            title: const Text('Date Format'),
-            trailing: DropdownButton<String>(
-              value: _dateFormat,
-              underline: const SizedBox(),
-              items: const [
-                DropdownMenuItem(
-                    value: 'MM/dd/yyyy', child: Text('MM/DD/YYYY')),
-                DropdownMenuItem(
-                    value: 'dd/MM/yyyy', child: Text('DD/MM/YYYY')),
-                DropdownMenuItem(
-                    value: 'yyyy-MM-dd', child: Text('YYYY-MM-DD')),
-              ],
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() => _dateFormat = value);
-                }
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            title: const Text('Show Tax Breakdown'),
-            subtitle: Text('Display ${_defaultTaxRate * 100}% tax in receipts'),
-            value: _showTaxBreakdown,
-            onChanged: (value) => setState(() => _showTaxBreakdown = value),
-            secondary: const Icon(Icons.receipt_long),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPOSSettingsCard() {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        children: [
-          SwitchListTile(
-            title: const Text('Require Payment Confirmation'),
-            subtitle:
-                const Text('Show confirmation dialog before completing order'),
-            value: _requirePaymentConfirmation,
-            onChanged: (value) =>
-                setState(() => _requirePaymentConfirmation = value),
-            secondary: const Icon(Icons.verified_user_outlined),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Placeholder for the upcoming wireless receipt printer integration.
-  /// Nothing prints yet — the toggles only configure the future behavior.
   Widget _buildAttendanceSettingsCard() {
     final scheme = Theme.of(context).colorScheme;
     final graceOptions = <int>{0, 5, 10, 15, 20, 30, _graceMinutes}.toList()
       ..sort();
-    final halfOptions = _hourOptions(_halfDayHours)
-        .where((value) => value <= _fullDayHours || value == _halfDayHours)
-        .toList();
 
     return Card(
       elevation: 0,
@@ -847,28 +716,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onChanged: (value) {
                 if (value != null) {
                   _updateAttendanceSettings(fullDayHours: value);
-                }
-              },
-            ),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.timelapse),
-            title: const Text('Half day hours'),
-            subtitle: const Text('Shift hours needed for a half work unit'),
-            trailing: DropdownButton<double>(
-              value: _halfDayHours,
-              underline: const SizedBox(),
-              items: [
-                for (final value in halfOptions)
-                  DropdownMenuItem(
-                    value: value,
-                    child: Text('${value.toStringAsFixed(0)} h'),
-                  ),
-              ],
-              onChanged: (value) {
-                if (value != null) {
-                  _updateAttendanceSettings(halfDayHours: value);
                 }
               },
             ),
@@ -960,11 +807,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             title: const Text('Enable Receipt Printing'),
             subtitle: const Text(
-                'Shows a Print receipt switch in the cart after a printer is connected'),
+                'Allows staff to connect printers from the POS cart and shows the Print receipt switch'),
             value: _receiptPrintingEnabled,
             onChanged: (value) =>
-                _updateReceiptSetting(receiptPrintingEnabled: value),
+                _updateReceiptSettings(receiptPrintingEnabled: value),
             secondary: const Icon(Icons.print_outlined),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Auto-print completed orders'),
+            subtitle: const Text(
+                'Print automatically when a connected printer is available'),
+            value: _autoPrintReceiptEnabled,
+            onChanged: (value) =>
+                _updateReceiptSettings(autoPrintReceiptEnabled: value),
+            secondary: const Icon(Icons.print),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.notes_outlined),
+            title: const Text('Receipt footer'),
+            subtitle: Text(_receiptFooter),
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: _editReceiptFooter,
           ),
           const Divider(height: 1),
           ListTile(
@@ -1055,7 +920,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildInventorySettingsCard() {
+  Widget _buildAboutCard() {
     return Card(
       elevation: 0,
       color: Theme.of(context).colorScheme.surface,
@@ -1067,110 +932,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       child: Column(
         children: [
-          SwitchListTile(
-            title: const Text('Low Stock Warnings'),
-            subtitle:
-                const Text('Show warnings in inventory when stock is low'),
-            value: _lowStockWarnings,
-            onChanged: (value) => setState(() => _lowStockWarnings = value),
-            secondary: const Icon(Icons.warning_amber_outlined),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.storage_outlined),
-            title: const Text('Low Stock Threshold'),
-            subtitle:
-                const Text('Items below this quantity are considered low'),
-            trailing: SizedBox(
-              width: 80,
-              child: TextField(
-                textAlign: TextAlign.center,
-                keyboardType: TextInputType.number,
-                controller:
-                    TextEditingController(text: _lowStockThreshold.toString()),
-                onSubmitted: (value) {
-                  final newValue = int.tryParse(value) ?? _lowStockThreshold;
-                  setState(() => _lowStockThreshold = newValue.clamp(1, 100));
-                },
-                decoration: const InputDecoration(
-                  isDense: true,
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ),
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            title: const Text('Auto Deduct Stock'),
-            subtitle: const Text(
-                'Automatically deduct inventory when orders are completed'),
-            value: _autoDeductStock,
-            onChanged: (value) => setState(() => _autoDeductStock = value),
-            secondary: const Icon(Icons.sync_outlined),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAppSettingsCard() {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
-        children: [
-          SwitchListTile(
-            title: const Text('Dark Mode'),
-            subtitle: const Text('Use dark theme throughout the app'),
-            value: _darkMode,
-            onChanged: (value) {
-              setState(() => _darkMode = value);
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                    content: Text('Theme changes require app restart')),
-              );
-            },
-            secondary: const Icon(Icons.dark_mode_outlined),
-          ),
-          const Divider(height: 1),
-          SwitchListTile(
-            title: const Text('Auto Refresh Dashboard'),
-            subtitle:
-                const Text('Automatically refresh data when switching tabs'),
-            value: _autoRefresh,
-            onChanged: (value) => setState(() => _autoRefresh = value),
-            secondary: const Icon(Icons.refresh_outlined),
-          ),
-          const Divider(height: 1),
-          ListTile(
-            leading: const Icon(Icons.timer_outlined),
-            title: const Text('Session Timeout'),
-            subtitle: const Text('Minutes of inactivity before auto-logout'),
-            trailing: DropdownButton<int>(
-              value: _sessionTimeout,
-              underline: const SizedBox(),
-              items: const [
-                DropdownMenuItem(value: 15, child: Text('15 min')),
-                DropdownMenuItem(value: 30, child: Text('30 min')),
-                DropdownMenuItem(value: 60, child: Text('1 hour')),
-                DropdownMenuItem(value: 120, child: Text('2 hours')),
-              ],
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() => _sessionTimeout = value);
-                }
-              },
-            ),
-          ),
-          const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.info_outline),
             title: const Text('About Smart Eat'),
@@ -1192,67 +953,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'Smart Eat is a comprehensive eatery management system for restaurants, cafes, and food businesses.',
                   ),
                 ],
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDangerZoneCard() {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      color: scheme.error.withValues(alpha: 0.08),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(color: scheme.error.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        children: [
-          ListTile(
-            leading: Icon(Icons.delete_forever, color: scheme.error),
-            title: Text(
-              'Clear All Data',
-              style: TextStyle(
-                color: scheme.error,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            subtitle: Text(
-              'Delete all local app data and reset settings',
-              style: TextStyle(color: scheme.error.withValues(alpha: 0.8)),
-            ),
-            trailing: Icon(Icons.chevron_right, color: scheme.error),
-            onTap: () {
-              showDialog(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: const Text('Clear All Data?'),
-                  content: const Text(
-                    'This will reset all app settings to default. Your account and cloud data will not be affected.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Cancel'),
-                    ),
-                    ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('All data cleared')),
-                        );
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: scheme.error,
-                        foregroundColor: scheme.onError,
-                      ),
-                      child: const Text('Clear Data'),
-                    ),
-                  ],
-                ),
               );
             },
           ),

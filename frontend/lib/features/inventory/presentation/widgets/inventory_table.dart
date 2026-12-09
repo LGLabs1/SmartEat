@@ -1,4 +1,5 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../../../../../models/inventory_item.dart';
 
 class InventoryTable extends StatefulWidget {
@@ -55,6 +56,8 @@ class _InventoryTableState extends State<InventoryTable> {
           return cmp(a.unitCost, b.unitCost);
         case 4:
           return cmp(a.currentStock, b.currentStock);
+        case 5:
+          return cmp(a.createdAt, b.createdAt);
         default:
           return 0;
       }
@@ -72,10 +75,10 @@ class _InventoryTableState extends State<InventoryTable> {
   Widget _headerLabel(BuildContext context, String text) {
     final theme = Theme.of(context);
     final style = theme.textTheme.labelSmall?.copyWith(
-              fontWeight: FontWeight.w900,
-              letterSpacing: 0.9,
-              color: theme.colorScheme.onSurfaceVariant,
-            ) ??
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.9,
+          color: theme.colorScheme.onSurfaceVariant,
+        ) ??
         TextStyle(
           fontSize: 11,
           fontWeight: FontWeight.w900,
@@ -93,7 +96,7 @@ class _InventoryTableState extends State<InventoryTable> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final minWidth = 760.0;
+        final minWidth = 880.0;
         final theme = Theme.of(context);
         final headingBg = theme.colorScheme.surfaceVariant;
         final dataStyle = theme.textTheme.bodyMedium;
@@ -102,10 +105,10 @@ class _InventoryTableState extends State<InventoryTable> {
           data: DataTableThemeData(
             headingRowColor: MaterialStatePropertyAll(headingBg),
             headingTextStyle: theme.textTheme.labelSmall?.copyWith(
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 0.9,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
+              fontWeight: FontWeight.w900,
+              letterSpacing: 0.9,
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
             dataTextStyle: dataStyle,
             dividerThickness: 0.8,
           ),
@@ -141,6 +144,10 @@ class _InventoryTableState extends State<InventoryTable> {
                 numeric: true,
                 onSort: (i, asc) => _onSort(i, asc),
               ),
+              DataColumn(
+                label: _headerLabel(context, 'Added'),
+                onSort: (i, asc) => _onSort(i, asc),
+              ),
             ],
             rows: _sorted.map((item) {
               final isLowStock = item.isLowStock;
@@ -158,8 +165,11 @@ class _InventoryTableState extends State<InventoryTable> {
                   DataCell(Text(item.unit)),
                   DataCell(Text('₱' + item.unitCost.toStringAsFixed(2))),
                   DataCell(
-                    Text(item.currentStock.toString() + item.unit, style: stockStyle),
+                    Text(item.currentStock.toString() + item.unit,
+                        style: stockStyle),
                   ),
+                  DataCell(
+                      Text(DateFormat('MMM d, yyyy').format(item.createdAt))),
                 ],
               );
             }).toList(),

@@ -4,7 +4,6 @@ const admin = require('firebase-admin');
 
 const PH_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DEFAULT_FULL_DAY_HOURS = 8;
-const DEFAULT_HALF_DAY_HOURS = 4;
 const DEFAULT_GRACE_MINUTES = 10;
 const STALE_SHIFT_HOURS = 20;
 const LOOKBACK_DAYS = 3;
@@ -84,26 +83,22 @@ function asNumber(value, fallback) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-function computeWorkUnit(hours, settings) {
-  const full =
-    settings.fullDayHours > 0
-      ? settings.fullDayHours
-      : DEFAULT_FULL_DAY_HOURS;
-  let half =
-    settings.halfDayHours > 0
-      ? settings.halfDayHours
-      : DEFAULT_HALF_DAY_HOURS;
-  if (half > full) half = full;
-
-  if (hours >= full) return 1.0;
-  if (hours >= half) return 0.5;
-  return 0.0;
+function computeWorkUnit(hours, fullDayHours) {
+  const full = fullDayHours > 0 ? fullDayHours : DEFAULT_FULL_DAY_HOURS;
+  return hours >= full ? 1.0 : 0.0;
 }
 
 function statusForUnit(unit) {
   if (unit >= 1.0) return 'present';
-  if (unit > 0) return 'halfday';
   return 'short';
+}
+
+function fullDayHoursFor(data, settings) {
+  const fromProfile = asNumber(data && data.fullDayHours, 0);
+  if (fromProfile > 0) return fromProfile;
+  return settings.fullDayHours > 0
+    ? settings.fullDayHours
+    : DEFAULT_FULL_DAY_HOURS;
 }
 
 async function loadSettings(db, eateryId) {
@@ -121,14 +116,12 @@ async function loadSettings(db, eateryId) {
       : asNumber(graceRaw, DEFAULT_GRACE_MINUTES);
     return {
       fullDayHours: asNumber(data.fullDayHours, DEFAULT_FULL_DAY_HOURS),
-      halfDayHours: asNumber(data.halfDayHours, DEFAULT_HALF_DAY_HOURS),
       graceMinutes: Math.max(0, graceMinutes),
     };
   } catch (err) {
     console.warn(`Using default attendance settings for ${eateryId}:`, err);
     return {
       fullDayHours: DEFAULT_FULL_DAY_HOURS,
-      halfDayHours: DEFAULT_HALF_DAY_HOURS,
       graceMinutes: DEFAULT_GRACE_MINUTES,
     };
   }
@@ -201,9 +194,13 @@ async function main() {
       .get();
     if (staffSnap.empty) continue;
 
-    const staffUids = staffSnap.docs
-      .map((doc) => String(doc.id || '').trim())
-      .filter(Boolean);
+    const staffProfiles = new Map();
+    for (const doc of staffSnap.docs) {
+      const uid = String(doc.id || '').trim();
+      if (uid) staffProfiles.set(uid, doc.data() || {});
+    }
+    const staffUids = [...staffProfiles.keys()];
+    if (!staffUids.length) continue;
 
     for (const dateKey of dates) {
       const isToday = dateKey === todayKey;
@@ -223,6 +220,10 @@ async function main() {
       }
 
       for (const uid of staffUids) {
+        const fullDayHours = fullDayHoursFor(
+          staffProfiles.get(uid),
+          settings
+        );
         const existing = existingByUid.get(uid);
         const docId = `${eateryId}_${uid}_${dateKey}`;
         const ref = db
@@ -247,7 +248,7 @@ async function main() {
                 0,
                 (timeOut.getTime() - timeIn.getTime()) / 3600000
               );
-              const workUnit = computeWorkUnit(hours, settings);
+              const workUnit = computeWorkUnit(hours, fullDayHours);
               const status = statusForUnit(workUnit);
 
               const payload = {
@@ -255,7 +256,7 @@ async function main() {
                 workUnit,
                 status,
                 hoursWorked: Number(hours.toFixed(2)),
-                needsReview: false,
+                needsReview: workUnit < 1.0,
                 lateTimeout: false,
                 updatedAt: admin.firestore.FieldValue.serverTimestamp(),
                 autoMarked: true,
@@ -272,18 +273,18 @@ async function main() {
               const openHours = (now.getTime() - timeIn.getTime()) / 3600000;
               const expectedOut = new Date(
                 timeIn.getTime() +
-                  settings.fullDayHours * 3600000 +
+                  fullDayHours * 3600000 +
                   settings.graceMinutes * 60000
               );
               if (now >= expectedOut && data.lateTimeout !== true) {
-                const workUnit = computeWorkUnit(settings.fullDayHours, settings);
+                const workUnit = computeWorkUnit(fullDayHours, fullDayHours);
                 writes.push(
                   ref.set(
                     {
                       present: true,
                       workUnit,
                       status: statusForUnit(workUnit),
-                      hoursWorked: settings.fullDayHours,
+                      hoursWorked: fullDayHours,
                       needsReview: !timeOut,
                       lateTimeout: !timeOut,
                       notes: data.notes || 'Missing Time Out - past expected end time',

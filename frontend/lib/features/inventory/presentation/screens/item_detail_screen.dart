@@ -584,6 +584,31 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                               ),
                             ),
                             SizedBox(
+                              width: isWide
+                                  ? 140
+                                  : (constraints.maxWidth - 16) / 2,
+                              child: KpiCard(
+                                title: 'Shelf Life',
+                                value: item.shelfLifeDays == null
+                                    ? 'Not set'
+                                    : '${item.shelfLifeDays} days',
+                                icon: Icons.event_available_outlined,
+                                color: AppTheme.sageCyan,
+                              ),
+                            ),
+                            SizedBox(
+                              width: isWide
+                                  ? 180
+                                  : (constraints.maxWidth - 16) / 2,
+                              child: KpiCard(
+                                title: 'Added On',
+                                value: DateFormat('MMM d, yyyy')
+                                    .format(item.createdAt),
+                                icon: Icons.calendar_today_outlined,
+                                color: AppTheme.sageAccent,
+                              ),
+                            ),
+                            SizedBox(
                               width: isWide ? 220 : constraints.maxWidth,
                               child: KpiCard(
                                 title: 'Supplier',

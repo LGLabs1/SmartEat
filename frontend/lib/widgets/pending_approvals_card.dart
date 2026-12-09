@@ -51,7 +51,8 @@ class PendingApprovalsCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                Icon(Icons.hourglass_top, size: 20, color: Colors.amber.shade800),
+                Icon(Icons.hourglass_top,
+                    size: 20, color: Colors.amber.shade800),
                 const SizedBox(width: 8),
                 Text(
                   'Pending approvals (${pending.length})',

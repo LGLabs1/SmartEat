@@ -82,16 +82,13 @@ class _AttendanceTabState extends State<_AttendanceTab>
       stream: _profilesStreamFor(widget.eateryId),
       builder: (context, profSnap) {
         final dailyRateByUid = <String, double>{};
-        final halfDayRateByUid = <String, double>{};
         if (profSnap.hasData) {
           for (final doc in profSnap.data!.docs) {
             final data = doc.data();
             final uid = (data['uid'] ?? doc.id).toString().trim();
             if (uid.isEmpty) continue;
             final rawDaily = data['dailyRate'];
-            final rawHalf = data['halfDayRate'];
             dailyRateByUid[uid] = rawDaily is num ? rawDaily.toDouble() : 0.0;
-            halfDayRateByUid[uid] = rawHalf is num ? rawHalf.toDouble() : 0.0;
           }
         }
 
@@ -123,7 +120,6 @@ class _AttendanceTabState extends State<_AttendanceTab>
                 records: records,
                 usersByUid: widget.usersByUid,
                 dailyRateByUid: dailyRateByUid,
-                halfDayRateByUid: halfDayRateByUid,
                 selectedMonth: _selectedMonth,
                 isLoading: !attSnap.hasData,
                 onMonthChanged: (month) {

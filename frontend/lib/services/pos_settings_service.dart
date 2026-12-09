@@ -10,24 +10,43 @@ import 'firebase_service.dart';
 class PosSettings {
   const PosSettings({
     this.receiptPrintingEnabled = false,
+    this.autoPrintReceiptEnabled = true,
+    this.receiptFooter = defaultReceiptFooter,
   });
+
+  static const String defaultReceiptFooter = 'Powered by SmartEat';
 
   /// Master switch for the receipt printer. When enabled, the cart shows a
   /// "Print receipt" toggle and completed orders print by default.
   final bool receiptPrintingEnabled;
 
+  /// Whether completed orders should print automatically when printing is
+  /// enabled and a printer is available.
+  final bool autoPrintReceiptEnabled;
+
+  /// Optional line printed at the bottom of every receipt.
+  final String receiptFooter;
+
   factory PosSettings.fromMap(Map<String, dynamic>? data) {
+    final footer = (data?['receiptFooter'] ?? '').toString().trim();
     return PosSettings(
       receiptPrintingEnabled: data?['receiptPrintingEnabled'] == true,
+      autoPrintReceiptEnabled: data?['autoPrintReceiptEnabled'] != false,
+      receiptFooter: footer.isEmpty ? defaultReceiptFooter : footer,
     );
   }
 
   PosSettings copyWith({
     bool? receiptPrintingEnabled,
+    bool? autoPrintReceiptEnabled,
+    String? receiptFooter,
   }) {
     return PosSettings(
       receiptPrintingEnabled:
           receiptPrintingEnabled ?? this.receiptPrintingEnabled,
+      autoPrintReceiptEnabled:
+          autoPrintReceiptEnabled ?? this.autoPrintReceiptEnabled,
+      receiptFooter: receiptFooter ?? this.receiptFooter,
     );
   }
 }
@@ -66,6 +85,8 @@ class PosSettingsService {
       {
         'eateryId': eateryId.trim(),
         'receiptPrintingEnabled': settings.receiptPrintingEnabled,
+        'autoPrintReceiptEnabled': settings.autoPrintReceiptEnabled,
+        'receiptFooter': settings.receiptFooter.trim(),
         'updatedBy': uid,
         'updatedAt': FieldValue.serverTimestamp(),
       },

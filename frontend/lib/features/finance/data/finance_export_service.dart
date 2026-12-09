@@ -104,11 +104,8 @@ class FinanceExportService {
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    final stamp = DateTime.now()
-        .toIso8601String()
-        .replaceAll(':', '-')
-        .split('.')
-        .first;
+    final stamp =
+        DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
     final file = File('${dir.path}/${fileName}_$stamp.csv');
     await file.writeAsString(contents);
     return file.path;

@@ -96,7 +96,6 @@ class FinanceOverviewTab extends StatelessWidget {
     final payableKpi = BusinessKpis.payablesKpi(payables, now: now);
     final inventoryKpi = BusinessKpis.inventoryKpi(
         inventoryItems: inventoryItems,
-        damagedItems: damagedItems,
         stockMovements: stockMovements,
         start: monthStart,
         end: monthEnd);

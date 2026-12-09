@@ -10,21 +10,18 @@ import 'firebase_service.dart';
 class AttendanceSettings {
   const AttendanceSettings({
     this.fullDayHours = 8.0,
-    this.halfDayHours = 4.0,
     this.graceMinutes = 10,
     this.scheduledStart = '',
     this.timezone = 'Asia/Manila',
   });
 
   final double fullDayHours;
-  final double halfDayHours;
   final int graceMinutes;
   final String scheduledStart;
   final String timezone;
 
   factory AttendanceSettings.fromMap(Map<String, dynamic>? data) {
     final full = _asDouble(data?['fullDayHours'], 8.0);
-    final half = _asDouble(data?['halfDayHours'], 4.0);
     final graceRaw = data?['graceMinutes'];
     final grace = graceRaw is num
         ? graceRaw.round()
@@ -32,7 +29,6 @@ class AttendanceSettings {
 
     return AttendanceSettings(
       fullDayHours: full > 0 ? full : 8.0,
-      halfDayHours: half > 0 ? half : 4.0,
       graceMinutes: grace < 0 ? 0 : grace,
       scheduledStart: (data?['scheduledStart'] ?? '').toString().trim(),
       timezone: (data?['timezone'] ?? 'Asia/Manila').toString().trim().isEmpty
@@ -43,14 +39,12 @@ class AttendanceSettings {
 
   AttendanceSettings copyWith({
     double? fullDayHours,
-    double? halfDayHours,
     int? graceMinutes,
     String? scheduledStart,
     String? timezone,
   }) {
     return AttendanceSettings(
       fullDayHours: fullDayHours ?? this.fullDayHours,
-      halfDayHours: halfDayHours ?? this.halfDayHours,
       graceMinutes: graceMinutes ?? this.graceMinutes,
       scheduledStart: scheduledStart ?? this.scheduledStart,
       timezone: timezone ?? this.timezone,
@@ -59,7 +53,6 @@ class AttendanceSettings {
 
   Map<String, dynamic> toMap() => {
         'fullDayHours': fullDayHours,
-        'halfDayHours': halfDayHours,
         'graceMinutes': graceMinutes,
         'scheduledStart': scheduledStart,
         'timezone': timezone,

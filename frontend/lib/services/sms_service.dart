@@ -136,7 +136,6 @@ class SmsService {
     required String type,
     required String message,
     required String recipient,
-    String? senderId,
     String? dedupeKey,
     bool requireEnabled = true,
   }) async {
@@ -228,7 +227,6 @@ class SmsService {
             status: 'failed',
             error: 'Add a valid mobile number to the admin profile first');
       }
-      final settings = await _loadSettings(eateryId);
       final now = DateTime.now().toUtc().add(const Duration(hours: 8));
       final time =
           '${now.month}/${now.day}/${now.year} ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
@@ -239,7 +237,6 @@ class SmsService {
         type: 'test',
         message: message,
         recipient: contact.phone!,
-        senderId: settings.senderId,
         dedupeKey: 'test_${DateTime.now().millisecondsSinceEpoch ~/ 60000}',
         requireEnabled: false,
       );
@@ -309,7 +306,6 @@ class SmsService {
       type: 'low_stock',
       message: message,
       recipient: contact.phone!,
-      senderId: settings.senderId,
       dedupeKey:
           'low_stock_${_safeDocId(itemId)}_${DateTime.now().millisecondsSinceEpoch}',
     );
@@ -391,7 +387,6 @@ class SmsService {
         type: 'bill_reminder',
         message: message,
         recipient: contact.phone!,
-        senderId: settings.senderId,
         dedupeKey: 'bill_reminders_$dateKey',
       );
       if (result.status == 'sent') {
@@ -485,7 +480,6 @@ class SmsService {
         type: 'daily_summary',
         message: message,
         recipient: contact.phone!,
-        senderId: settings.senderId,
         dedupeKey: 'daily_summary_$dateKey',
       );
       if (result.status == 'sent') {

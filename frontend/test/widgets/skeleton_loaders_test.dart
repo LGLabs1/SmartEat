@@ -22,6 +22,7 @@ void main() {
     MapEntry('SkeletonSettings', const SkeletonSettings()),
     MapEntry('SkeletonNotifications', const SkeletonNotifications()),
     MapEntry('SkeletonRecipeList', const SkeletonRecipeList()),
+    MapEntry('SkeletonRecipeEditor', const SkeletonRecipeEditor()),
     MapEntry('SkeletonReports', const SkeletonReports()),
     MapEntry('SkeletonPayroll', const SkeletonPayroll()),
     MapEntry('SkeletonItemDetail', const SkeletonItemDetail()),
@@ -37,6 +38,7 @@ void main() {
     'SkeletonFinance': [
       'skeleton-finance-kpis',
       'skeleton-finance-pnl',
+      'skeleton-finance-margin',
     ],
     'SkeletonPOS': ['skeleton-pos-grid'],
     'SkeletonMenu': [
@@ -50,7 +52,6 @@ void main() {
     ],
     'SkeletonAnalytics': [
       'skeleton-analytics-kpis',
-      'skeleton-analytics-summary',
       'skeleton-analytics-chart',
     ],
     'SkeletonStaff': ['skeleton-staff-list'],
@@ -60,16 +61,19 @@ void main() {
     ],
     'SkeletonSettings': ['skeleton-settings-list'],
     'SkeletonNotifications': [
-      'skeleton-notifications-filters',
       'skeleton-notifications-list',
     ],
     'SkeletonRecipeList': [
       'skeleton-recipes-hero',
       'skeleton-recipes-list',
     ],
+    'SkeletonRecipeEditor': ['skeleton-recipe-editor'],
     'SkeletonReports': [
-      'skeleton-reports-kpis',
-      'skeleton-reports-pnl',
+      'skeleton-reports-period',
+      'skeleton-reports-health',
+      'skeleton-reports-metrics',
+      'skeleton-reports-stock',
+      'skeleton-reports-usage',
     ],
     'SkeletonPayroll': [
       'skeleton-payroll-list',

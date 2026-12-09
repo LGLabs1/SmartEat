@@ -39,7 +39,16 @@ class FinanceMetrics {
     required double amount,
     required DateTime paidAt,
     required String paidByName,
+    String? periodEnd,
+    int? daysPaid,
   }) {
+    final periodLabel = periodEnd == null || periodEnd == weekStart
+        ? weekStart
+        : '$weekStart to $periodEnd';
+    final notes = daysPaid == null
+        ? 'Weekly payroll for week of $weekStart - $staffName'
+        : 'Daily payroll for $daysPaid ${daysPaid == 1 ? 'day' : 'days'} '
+            '($periodLabel) - $staffName';
     return <String, dynamic>{
       'name': 'Payroll - $staffName',
       'category': 'Payroll',
@@ -49,11 +58,13 @@ class FinanceMetrics {
       'linkedPayrollPayoutId': payoutId,
       'payrollPayoutId': payoutId,
       'weekStart': weekStart,
+      if (periodEnd != null) 'periodEnd': periodEnd,
+      if (daysPaid != null) 'daysPaid': daysPaid,
       'staffUid': staffUid,
       'staffName': staffName,
       'paidByName': paidByName,
       'paymentStatus': 'paid',
-      'notes': 'Weekly payroll for week of $weekStart - $staffName',
+      'notes': notes,
     };
   }
 

@@ -113,7 +113,7 @@ void main() {
     );
 
     expect(find.textContaining('needs admin review'), findsNothing);
-    expect(find.text('Under half day'), findsWidgets);
+    expect(find.text('Needs review'), findsWidgets);
   });
 
   testWidgets('tapping a day updates the inline detail panel', (tester) async {

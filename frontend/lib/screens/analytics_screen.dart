@@ -533,17 +533,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
 
     final ordersForRange = asList(results[8]);
     setState(() {
-      _summaryStats = (results[0] is Map
-          ? (results[0] as Map)['data']
-          : null) as Map<String, dynamic>?;
+      _summaryStats = (results[0] is Map ? (results[0] as Map)['data'] : null)
+          as Map<String, dynamic>?;
       _dailySales = List<Map<String, dynamic>>.from(((results[1] is Map
               ? (results[1] as Map)['data']
               : null) as Map?)?['dailySales'] ??
           []);
-      _itemPerformance = List<Map<String, dynamic>>.from(
-          ((results[2] is Map ? (results[2] as Map)['data'] : null)
-                  as Map?)?['items'] ??
-              [])
+      _itemPerformance = List<Map<String, dynamic>>.from(((results[2] is Map
+              ? (results[2] as Map)['data']
+              : null) as Map?)?['items'] ??
+          [])
         ..sort((a, b) {
           final ar = a['revenue'];
           final br = b['revenue'];
@@ -606,64 +605,66 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
               ],
               selectedIndex: _tabController.index,
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= 800;
+            if (_isLoading && _summaryStats == null)
+              const Expanded(child: SkeletonAnalytics())
+            else ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWide = constraints.maxWidth >= 800;
 
-                  if (isWide) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _buildMonthSlicer(),
-                        const SizedBox(width: 10),
-                        Expanded(child: _buildCompactKpiRow()),
-                      ],
-                    );
-                  } else {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            _buildMonthSlicer(),
-                            const SizedBox(width: 10),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        _buildCompactKpiRow(),
-                      ],
-                    );
-                  }
-                },
-              ),
-            ),
-            const SizedBox(height: 6),
-            Expanded(
-              child: _isLoading && _summaryStats == null
-                  ? const SkeletonAnalytics()
-                  : Stack(
-                      children: [
-                        TabBarView(
-                          controller: _tabController,
-                          children: [
-                            _buildSalesTab(),
-                            _buildItemsInsightsTab(),
-                            _buildForecastTab(),
-                            _buildFinanceTab(),
-                          ],
-                        ),
-                        if (_isLoading)
-                          const Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            child: LinearProgressIndicator(minHeight: 2),
+                    if (isWide) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _buildMonthSlicer(),
+                          const SizedBox(width: 10),
+                          Expanded(child: _buildCompactKpiRow()),
+                        ],
+                      );
+                    } else {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              _buildMonthSlicer(),
+                              const SizedBox(width: 10),
+                            ],
                           ),
+                          const SizedBox(height: 8),
+                          _buildCompactKpiRow(),
+                        ],
+                      );
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 6),
+              Expanded(
+                child: Stack(
+                  children: [
+                    TabBarView(
+                      controller: _tabController,
+                      children: [
+                        _buildSalesTab(),
+                        _buildItemsInsightsTab(),
+                        _buildForecastTab(),
+                        _buildFinanceTab(),
                       ],
                     ),
-            ),
+                    if (_isLoading)
+                      const Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: LinearProgressIndicator(minHeight: 2),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
       ),
@@ -853,25 +854,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   }
 
   Widget _buildMonthSlicer() {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.sagePanel,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.2)),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          PeriodNavigator(
-            selection: _selection,
-            onChanged: (selection) {
-              setState(() => _selection = selection);
-              _loadAnalyticsData();
-            },
-          ),
-        ],
-      ),
+    return PeriodNavigator(
+      selection: _selection,
+      onChanged: (selection) {
+        setState(() => _selection = selection);
+        _loadAnalyticsData();
+      },
     );
   }
 

@@ -3,14 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import '../services/api_service.dart';
+import '../services/auth_provider.dart';
 import '../services/firebase_service.dart';
 import '../services/pos_settings_service.dart';
 import '../services/printer_availability_service.dart';
 import '../services/receipt_printer_service.dart';
 import '../services/sound_service.dart';
+import '../services/staff_shift_gate.dart';
 import '../theme.dart';
 import '../utils/order_history_dates.dart';
+import '../utils/printer_access.dart';
 import '../widgets/dashboard/empty_state.dart';
 import '../widgets/dashboard/kpi_card.dart';
 import '../widgets/dashboard/section_card.dart';
@@ -93,6 +97,52 @@ class _OrdersScreenState extends State<OrdersScreen> {
       _inlineErrorContext = null;
       _inlineErrorRetry = null;
     });
+  }
+
+  String? _shiftProfileUid;
+  Map<String, dynamic>? _shiftProfile;
+
+  Future<bool> _ensureOnDutyForCompletion() async {
+    final auth = context.read<AuthProvider>();
+    final uid = auth.user?.uid;
+    if (uid == null || uid.isEmpty) return true;
+    try {
+      Map<String, dynamic>? profile;
+      if (_shiftProfileUid == uid && _shiftProfile != null) {
+        profile = _shiftProfile;
+      } else {
+        profile = await auth.getCurrentUserProfile();
+        _shiftProfileUid = uid;
+        _shiftProfile = profile;
+      }
+      await StaffShiftGate.requireOpenShiftForStaff(
+        db: FirebaseFirestore.instance,
+        eateryId: (profile?['eateryId'] ?? '').toString(),
+        uid: uid,
+        role: (profile?['role'] ?? '').toString(),
+      );
+      return true;
+    } catch (e) {
+      if (StaffShiftGate.isTimeInRequiredError(e)) return false;
+      // If we cannot verify, let the order service enforce the gate itself.
+      return true;
+    }
+  }
+
+  Future<void> _showNotOnDutyDialog(BuildContext dialogContext) async {
+    await showDialog<void>(
+      context: dialogContext,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Not on duty'),
+        content: const Text(StaffShiftGate.notOnDutyOrderMessage),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildInlineErrorBanner() {
@@ -333,7 +383,8 @@ class _OrdersScreenState extends State<OrdersScreen> {
                 if (_loadingHistory && !_hasLoadedHistory)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 8),
-                    child: SizedBox(height: 620, child: SkeletonOrders()),
+                    child: SizedBox(
+                        height: 620, child: SkeletonOrders(history: true)),
                   )
                 else if (_historyError != null)
                   _buildHistoryError()
@@ -451,7 +502,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
         title: 'Incomplete Orders',
         icon: Icons.pending_actions_outlined,
         iconColor: Colors.red,
-        child: SizedBox(height: 220, child: SkeletonOrders()),
+        child: SizedBox(height: 220, child: SkeletonOrders(compact: true)),
       );
     }
 
@@ -1068,11 +1119,18 @@ class _OrdersScreenState extends State<OrdersScreen> {
                   var printReceipt = false;
                   try {
                     final settings = await PosSettingsService.load();
-                    printReceipt = settings.receiptPrintingEnabled;
+                    printReceipt = settings.receiptPrintingEnabled &&
+                        settings.autoPrintReceiptEnabled;
                   } catch (_) {
                     // Setting unavailable — skip printing.
                   }
                   if (!mounted) return;
+                  final onDuty = await _ensureOnDutyForCompletion();
+                  if (!onDuty) {
+                    if (!dialogContext.mounted) return;
+                    await _showNotOnDutyDialog(dialogContext);
+                    return;
+                  }
                   final details = await showPaymentDetailsDialog(
                     dialogContext,
                     totalAmount: total,
@@ -1238,12 +1296,38 @@ class _OrdersScreenState extends State<OrdersScreen> {
     return '$month $day, $year at $hour:$minute $period';
   }
 
+  void _showReceiptPrintingDisabledNotice() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(receiptPrintingDisabledMessage),
+          duration: Duration(seconds: 4),
+        ),
+      );
+  }
+
   Future<void> _printCompletedOrderReceipt({
     required String orderId,
     required Map<String, dynamic> order,
     required double total,
     required PaymentDetails? details,
   }) async {
+    var settings = const PosSettings();
+    try {
+      settings = await PosSettingsService.load();
+    } catch (_) {
+      // Use defaults when settings cannot be loaded.
+    }
+    if (!canConnectPrinter(
+      isAdmin: widget.isAdmin,
+      receiptPrintingEnabled: settings.receiptPrintingEnabled,
+    )) {
+      _showReceiptPrintingDisabledNotice();
+      return;
+    }
+
     final printer = await PrinterAvailabilityService.resolve();
     if (!printer.available) {
       _showInlineError('Printer unavailable: ${printer.message}');
@@ -1267,6 +1351,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       paymentStatus: details?.paymentStatus ??
           (order['paymentStatus'] ?? 'paid').toString(),
       createdAt: _createdAtOf(order) ?? DateTime.now(),
+      footer: settings.receiptFooter,
     );
     if (!mounted) return;
     if (result.printed) {

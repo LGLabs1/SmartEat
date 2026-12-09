@@ -32,6 +32,7 @@ class ReceiptPrinterService {
     String? referenceNumber,
     String paymentStatus = 'paid',
     DateTime? createdAt,
+    String footer = 'Powered by SmartEat',
   }) async {
     final printer = await BluetoothPrinterService.loadSavedPrinter();
     if (printer == null) {
@@ -75,6 +76,7 @@ class ReceiptPrinterService {
       createdAt: createdAt ?? DateTime.now(),
       eateryName: eateryName,
       address: address,
+      footer: footer,
     );
 
     final printed =
@@ -244,6 +246,7 @@ class ReceiptPrinterService {
     String paymentStatus = 'paid',
     String eateryName = '',
     String address = '',
+    String footer = 'Powered by SmartEat',
   }) {
     final builder = BytesBuilder();
 
@@ -339,7 +342,12 @@ class ReceiptPrinterService {
     line('');
     add([0x1B, 0x61, 0x01]);
     line('Thank you!');
-    line('Powered by SmartEat');
+    final footerText = footer.trim();
+    if (footerText.isNotEmpty) {
+      for (final part in _wrap(_ascii(footerText), _paperWidth)) {
+        line(part);
+      }
+    }
 
     // Feed enough paper for the cutter and cut.
     add([0x1B, 0x64, 0x04]);

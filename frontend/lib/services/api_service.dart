@@ -1280,6 +1280,8 @@ class ApiService {
     required double amount,
     required DateTime paidAt,
     required String paidByName,
+    String? periodEnd,
+    int? daysPaid,
   }) async {
     final item = await FirebaseService.createExpenseFromPayrollPayout(
       payoutId: payoutId,
@@ -1289,6 +1291,8 @@ class ApiService {
       amount: amount,
       paidAt: paidAt,
       paidByName: paidByName,
+      periodEnd: periodEnd,
+      daysPaid: daysPaid,
     );
     return {'data': item};
   }

@@ -28,6 +28,42 @@ void main() {
       expect(menuCategoryOptions, contains('Others'));
       expect(menuCategoryOptions, contains('Drinks'));
     });
+
+    test('expands the shared category list', () {
+      expect(
+          menuCategoryOptions,
+          containsAll(<String>[
+            'Pasta',
+            'Soup',
+            'Salad',
+            'Sandwich',
+            'Burger',
+            'Pizza',
+            'Snacks',
+            'Breakfast',
+            'Coffee',
+            'Tea',
+            'Juices',
+          ]));
+    });
+
+    test('adds custom categories that are currently in use', () {
+      final choices = menuCategoryChoices(<String>[
+        'Drinks',
+        ' Vegan Bowls ',
+        'Vegan Bowls',
+        '',
+      ]);
+
+      expect(choices, contains('Vegan Bowls'));
+      expect(choices.where((category) => category == 'Drinks'), hasLength(1));
+      expect(choices.last, 'Vegan Bowls');
+    });
+
+    test('drops custom categories when no item uses them', () {
+      expect(menuCategoryChoices(const <String>[]),
+          isNot(contains('Vegan Bowls')));
+    });
   });
 
   group('MenuImageUploadService helpers', () {

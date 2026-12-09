@@ -8,6 +8,7 @@ import 'package:lottie/lottie.dart';
 
 import '../services/firebase_service.dart';
 import '../theme.dart';
+import '../utils/password_policy.dart';
 import '../utils/phone_utils.dart';
 import '../widgets/app_logo.dart';
 import 'auth_ui.dart';
@@ -67,7 +68,8 @@ class _RegisterScreenState extends State<RegisterScreen>
     if (error is FirebaseAuthException) {
       switch (error.code) {
         case 'weak-password':
-          return 'Please choose a password with at least 6 characters.';
+          return 'Please choose a password with at least 6 characters, '
+              'including a letter, number, and special character.';
         case 'email-already-in-use':
           return 'This email already has an account. Sign in with its password or reset it, then try again.';
         case 'wrong-password':
@@ -621,6 +623,7 @@ class _RegisterScreenState extends State<RegisterScreen>
     required IconData icon,
     bool obscureText = false,
     String? Function(String?)? validator,
+    String? helperText,
     Widget? suffixIcon,
     TextInputType? keyboardType,
     int? maxLines = 1,
@@ -668,6 +671,13 @@ class _RegisterScreenState extends State<RegisterScreen>
           ),
           prefixIcon: Icon(icon, color: AppTheme.sageAccent, size: 20),
           suffixIcon: suffixIcon,
+          helperText: helperText,
+          helperMaxLines: 2,
+          helperStyle: TextStyle(
+            color: Colors.white.withValues(alpha: 0.58),
+            fontSize: 11,
+            height: 1.35,
+          ),
           filled: true,
           fillColor: Colors.white.withValues(alpha: 0.05),
           contentPadding:
@@ -1560,15 +1570,8 @@ class _RegisterScreenState extends State<RegisterScreen>
                   focusNode: _passwordFocusNode,
                   nextFocus: _confirmPasswordFocusNode,
                   obscureText: _obscurePassword,
-                  validator: (value) {
-                    if (value == null || value.isEmpty) {
-                      return 'Please enter your password';
-                    }
-                    if (value.length < 6) {
-                      return 'Password must be at least 6 characters';
-                    }
-                    return null;
-                  },
+                  validator: PasswordPolicy.validate,
+                  helperText: PasswordPolicy.helperText,
                   suffixIcon: IconButton(
                     icon: Icon(
                       _obscurePassword

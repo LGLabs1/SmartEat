@@ -6,11 +6,16 @@ import 'dart:math';
 import '../services/api_service.dart';
 import '../services/auth_provider.dart';
 import '../services/ai_assistant_provider.dart';
+import '../services/bluetooth_printer_service.dart';
 import '../services/pos_settings_service.dart';
 import '../services/printer_availability_service.dart';
 import '../services/receipt_printer_service.dart';
+import '../services/staff_shift_gate.dart';
+import '../utils/printer_access.dart';
+import '../widgets/bluetooth_printer_sheet.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/pos/receipt_printer_hint.dart';
+import '../widgets/pos/receipt_printer_tile.dart';
 import '../widgets/inline_error_banner.dart';
 import '../widgets/sage_header_button.dart';
 import '../widgets/skeleton_loaders.dart';
@@ -47,6 +52,13 @@ class _POSScreenState extends State<POSScreen> {
   double _totalAmount = 0.0;
   bool _isAdmin = false;
   String? _lastRoleUid;
+  String _currentRole = '';
+  String _currentEateryId = '';
+  String _currentUid = '';
+  bool _shiftRequired = false;
+  bool _shiftOnDuty = true;
+  bool _shiftChecked = false;
+  bool _showCartShiftWarning = false;
   bool _addToExistingOrder = false;
   String _targetPendingOrderId = '';
   String _addRequestId = '';
@@ -59,6 +71,8 @@ class _POSScreenState extends State<POSScreen> {
   List<String> _pinnedItemIds = [];
 
   bool _receiptPrintingEnabled = false;
+  bool _autoPrintReceiptEnabled = true;
+  String _receiptFooter = PosSettings.defaultReceiptFooter;
   bool _printReceipt = true;
   bool _receiptSettingsLoaded = false;
   PrinterAvailabilityResult _printerAvailability =
@@ -142,6 +156,39 @@ class _POSScreenState extends State<POSScreen> {
     );
   }
 
+  void _showShiftWarningInCart() {
+    if (!mounted) return;
+    setState(() {
+      _showCartShiftWarning = true;
+      _isLoading = false;
+      _isPrefilling = false;
+      _inlineError = null;
+      _inlineErrorContext = null;
+      _inlineErrorRetry = null;
+      _inlineErrorActionLabel = null;
+      _cartSheetTick.value++;
+    });
+  }
+
+  void _dismissShiftWarningInCart() {
+    if (!mounted || !_showCartShiftWarning) return;
+    setState(() {
+      _showCartShiftWarning = false;
+      _cartSheetTick.value++;
+    });
+  }
+
+  Future<void> _openProfileForTimeIn() async {
+    _dismissShiftWarningInCart();
+    await Navigator.of(context).pushNamed('/profile');
+    if (!mounted) return;
+    await _refreshShiftStatus();
+    if (!mounted) return;
+    if (_shiftRequired && !_shiftOnDuty) {
+      _showShiftWarningInCart();
+    }
+  }
+
   /// The cart sheet lives in its own route and never rebuilds when this State
   /// calls setState(). Bump this tick inside the cart-affecting mutations so
   /// the open sheet stays in sync (loading spinner, success banner, clear).
@@ -149,6 +196,9 @@ class _POSScreenState extends State<POSScreen> {
 
   void _openCartSheet() {
     _loadReceiptSettings();
+    if (_shiftRequired && !_shiftOnDuty) {
+      unawaited(_refreshShiftStatus());
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -170,6 +220,10 @@ class _POSScreenState extends State<POSScreen> {
                   successMessage: _cartSuccessMessage,
                   errorMessage: _inlineErrorMessage,
                   onDismissError: _clearInlineError,
+                  shiftBlocked: _orderActionsShiftBlocked,
+                  showShiftWarning: _shiftRequired && !_shiftOnDuty,
+                  onShiftBlockedTap: _onShiftBlockedTap,
+                  onGoToProfile: _openProfileForTimeIn,
                   isAddToExistingOrder: _addToExistingOrder,
                   orderId: _addToExistingOrder
                       ? _targetPendingOrderId
@@ -177,9 +231,12 @@ class _POSScreenState extends State<POSScreen> {
                   isNewOrder: !_addToExistingOrder,
                   baselineQtyByMenuId: _baselineQtyByMenuId,
                   showReceiptToggle: _showReceiptToggle,
+                  showPrinterSetup: !_addToExistingOrder,
                   showPrinterUnavailableHint: _showPrinterUnavailableHint,
                   printerAvailable: _printerAvailability.available,
+                  printerName: _printerAvailability.printerName,
                   printerMessage: _printerAvailability.message,
+                  onSetupPrinter: _openPrinterSetup,
                   printReceipt: _printReceipt,
                   onPrintReceiptChanged: _setPrintReceipt,
                   onQuantityChanged: (index, qty) =>
@@ -234,6 +291,58 @@ class _POSScreenState extends State<POSScreen> {
     });
   }
 
+  void _showReceiptPrintingDisabledNotice() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(receiptPrintingDisabledMessage),
+          duration: Duration(seconds: 4),
+        ),
+      );
+  }
+
+  Future<void> _openPrinterSetup() async {
+    if (!_isAdmin) {
+      var receiptPrintingEnabled = false;
+      try {
+        final settings = await PosSettingsService.load();
+        receiptPrintingEnabled = settings.receiptPrintingEnabled;
+      } catch (_) {}
+      if (!canConnectPrinter(
+        isAdmin: false,
+        receiptPrintingEnabled: receiptPrintingEnabled,
+      )) {
+        _showReceiptPrintingDisabledNotice();
+        return;
+      }
+    }
+    if (!mounted) return;
+
+    final savedPrinter = await BluetoothPrinterService.loadSavedPrinter();
+    if (!mounted) return;
+    final selected = await showBluetoothPrinterSheet(
+      context,
+      savedPrinter: savedPrinter,
+    );
+    if (selected == null || !mounted) return;
+
+    await _loadReceiptSettings();
+    if (!mounted) return;
+    final connected =
+        await BluetoothPrinterService.isConnected(selected.address);
+    if (!mounted || !connected) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text('Connected to ${selected.displayName}'),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+  }
+
   Future<void> _loadReceiptSettings() async {
     final results = await Future.wait<dynamic>([
       PosSettingsService.load().catchError((dynamic _) => const PosSettings()),
@@ -247,6 +356,8 @@ class _POSScreenState extends State<POSScreen> {
     setState(() {
       if (settings != null) {
         _receiptPrintingEnabled = settings.receiptPrintingEnabled;
+        _autoPrintReceiptEnabled = settings.autoPrintReceiptEnabled;
+        _receiptFooter = settings.receiptFooter;
       }
       _printerAvailability = printer;
       if (printer.available && _showPrinterUnavailableHint) {
@@ -257,7 +368,8 @@ class _POSScreenState extends State<POSScreen> {
           (!_receiptSettingsLoaded ||
               (!wasEnabled && settings.receiptPrintingEnabled) ||
               (!wasAvailable && printer.available))) {
-        _printReceipt = settings.receiptPrintingEnabled;
+        _printReceipt =
+            settings.receiptPrintingEnabled && settings.autoPrintReceiptEnabled;
       }
       if (!printer.available) {
         _printReceipt = false;
@@ -401,27 +513,115 @@ class _POSScreenState extends State<POSScreen> {
   Future<void> _loadRole() async {
     final uid = context.read<AuthProvider>().user?.uid;
     if (uid == null || uid.isEmpty) return;
-    if (_lastRoleUid == uid) return;
+    if (_lastRoleUid == uid && _currentRole.isNotEmpty) {
+      await _refreshShiftStatus();
+      return;
+    }
     _lastRoleUid = uid;
 
     try {
       final profile =
           await context.read<AuthProvider>().getCurrentUserProfile();
       if (!mounted) return;
+      final role = (profile?['role'] ?? '').toString();
+      final eateryId = (profile?['eateryId'] ?? '').toString().trim();
       final nextIsAdmin = _isAdminFromProfile(profile);
       final shouldReload = !_isAdmin && nextIsAdmin;
+      final nextShiftRequired = StaffShiftGate.isStaffRole(role) &&
+          !StaffShiftGate.isPrivilegedRole(role);
       setState(() {
         _isAdmin = nextIsAdmin;
+        _currentUid = uid;
+        _currentRole = role;
+        _currentEateryId = eateryId;
+        _shiftRequired = nextShiftRequired;
+        if (nextShiftRequired) {
+          _shiftOnDuty = false;
+        } else {
+          _shiftOnDuty = true;
+          _showCartShiftWarning = false;
+        }
+        _cartSheetTick.value++;
       });
       if (shouldReload) {
         await _loadMenuItems();
       }
+      await _refreshShiftStatus();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _isAdmin = false;
+        _currentUid = uid;
       });
+      _showInlineError(
+        'Unable to verify your account role. Please refresh and try again.',
+      );
     }
+  }
+
+  bool get _staffShiftRequired =>
+      StaffShiftGate.isStaffRole(_currentRole) &&
+      !StaffShiftGate.isPrivilegedRole(_currentRole);
+
+  bool get _orderActionsShiftBlocked =>
+      !_shiftChecked || (_shiftRequired && !_shiftOnDuty);
+
+  VoidCallback? get _onShiftBlockedTap =>
+      _shiftRequired && !_shiftOnDuty ? _showShiftWarningInCart : null;
+
+  void _applyShiftStatus({required bool onDuty}) {
+    if (!mounted) return;
+    setState(() {
+      _shiftChecked = true;
+      _shiftRequired = _staffShiftRequired;
+      _shiftOnDuty = onDuty;
+      if (onDuty) {
+        _showCartShiftWarning = false;
+      }
+      _cartSheetTick.value++;
+    });
+  }
+
+  Future<bool> _refreshShiftStatus() async {
+    if (!_staffShiftRequired) {
+      _applyShiftStatus(onDuty: true);
+      return true;
+    }
+    if (_currentUid.isEmpty || _currentEateryId.isEmpty) {
+      _applyShiftStatus(onDuty: false);
+      return false;
+    }
+    try {
+      final onDuty = await StaffShiftGate.hasOpenShiftForStaff(
+        db: FirebaseFirestore.instance,
+        eateryId: _currentEateryId,
+        uid: _currentUid,
+        role: _currentRole,
+      );
+      _applyShiftStatus(onDuty: onDuty);
+      return onDuty;
+    } catch (_) {
+      _applyShiftStatus(onDuty: false);
+      return false;
+    }
+  }
+
+  Future<bool> _ensureOnDutyForOrder() async {
+    if (_currentRole.isEmpty) {
+      await _loadRole();
+      if (!mounted) return false;
+    }
+    if (_currentRole.isEmpty) {
+      _showInlineError(
+        'Unable to verify your account role. Please refresh and try again.',
+      );
+      return false;
+    }
+    if (!_staffShiftRequired) return true;
+    final onDuty = await _refreshShiftStatus();
+    if (onDuty) return true;
+    _showShiftWarningInCart();
+    return false;
   }
 
   Future<void> _loadRecipes() async {
@@ -955,37 +1155,51 @@ class _POSScreenState extends State<POSScreen> {
           Expanded(
             child: cats.length <= 1
                 ? const SizedBox.shrink()
-                : ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                    itemCount: cats.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                    itemBuilder: (context, index) {
-                      final cat = cats[index];
-                      final selected = _selectedCategory == cat;
-                      return ChoiceChip(
-                        label: Text(
-                          cat,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: selected
-                                ? theme.colorScheme.onPrimary
-                                : theme.colorScheme.onSurface,
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface,
+                        border: Border.all(color: theme.colorScheme.outline),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            value: cats.contains(_selectedCategory)
+                                ? _selectedCategory
+                                : cats.first,
+                            isDense: true,
+                            isExpanded: true,
+                            borderRadius: BorderRadius.circular(12),
+                            icon: const Icon(Icons.expand_more),
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: theme.colorScheme.onSurface,
+                            ),
+                            items: cats
+                                .map(
+                                  (cat) => DropdownMenuItem<String>(
+                                    value: cat,
+                                    child: Text(
+                                      cat,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (cat) {
+                              if (cat == null) return;
+                              setState(() {
+                                _selectedCategory = cat;
+                              });
+                            },
                           ),
                         ),
-                        selected: selected,
-                        onSelected: (_) {
-                          setState(() {
-                            _selectedCategory = cat;
-                          });
-                        },
-                        selectedColor: theme.colorScheme.primary,
-                        backgroundColor: theme.colorScheme.surface,
-                        side: BorderSide(color: theme.colorScheme.outline),
-                      );
-                    },
+                      ),
+                    ),
                   ),
           ),
           IconButton(
@@ -1178,7 +1392,9 @@ class _POSScreenState extends State<POSScreen> {
       _totalAmount = 0.0;
       _newOrderTempId = '';
       _addRequestId = '';
-      _printReceipt = _printerAvailability.available;
+      _printReceipt = _printerAvailability.available &&
+          _receiptPrintingEnabled &&
+          _autoPrintReceiptEnabled;
       if (!_addToExistingOrder) {
         _targetPendingOrderId = '';
       }
@@ -1206,6 +1422,7 @@ class _POSScreenState extends State<POSScreen> {
   /// picks the method (and tendered amount for cash), then the order is
   /// created as completed with those details attached.
   Future<void> _completeWithPayment() async {
+    if (!await _ensureOnDutyForOrder()) return;
     await _loadReceiptSettings();
     if (!mounted) return;
 
@@ -1236,6 +1453,8 @@ class _POSScreenState extends State<POSScreen> {
       _showInlineError('Cart is empty');
       return;
     }
+
+    if (!await _ensureOnDutyForOrder()) return;
 
     // Hard guard: do not allow cart qty to exceed available servings, or allow
     // ordering items manually marked unavailable.
@@ -1417,6 +1636,11 @@ class _POSScreenState extends State<POSScreen> {
         HapticHelper.orderComplete();
       }
     } catch (e) {
+      if (StaffShiftGate.isTimeInRequiredError(e)) {
+        _applyShiftStatus(onDuty: false);
+        _showShiftWarningInCart();
+        return;
+      }
       // Create/add-to-pending may have committed before the response failed.
       // Never offer a blind retry here; tell the cashier to verify in Orders.
       _showInlineError(
@@ -1450,6 +1674,7 @@ class _POSScreenState extends State<POSScreen> {
       paymentStatus: details?.paymentStatus ??
           (order['paymentStatus'] ?? 'paid').toString(),
       createdAt: _orderCreatedAt(order),
+      footer: _receiptFooter,
     );
     if (!mounted) return;
     if (result.printed) {
@@ -1888,6 +2113,11 @@ class _POSScreenState extends State<POSScreen> {
                                       successMessage: _cartSuccessMessage,
                                       errorMessage: _inlineErrorMessage,
                                       onDismissError: _clearInlineError,
+                                      shiftBlocked: _orderActionsShiftBlocked,
+                                      showShiftWarning:
+                                          _shiftRequired && !_shiftOnDuty,
+                                      onShiftBlockedTap: _onShiftBlockedTap,
+                                      onGoToProfile: _openProfileForTimeIn,
                                       isAddToExistingOrder: _addToExistingOrder,
                                       orderId: _addToExistingOrder
                                           ? _targetPendingOrderId
@@ -1895,12 +2125,16 @@ class _POSScreenState extends State<POSScreen> {
                                       isNewOrder: !_addToExistingOrder,
                                       baselineQtyByMenuId: _baselineQtyByMenuId,
                                       showReceiptToggle: _showReceiptToggle,
+                                      showPrinterSetup: !_addToExistingOrder,
                                       showPrinterUnavailableHint:
                                           _showPrinterUnavailableHint,
                                       printerAvailable:
                                           _printerAvailability.available,
+                                      printerName:
+                                          _printerAvailability.printerName,
                                       printerMessage:
                                           _printerAvailability.message,
+                                      onSetupPrinter: _openPrinterSetup,
                                       printReceipt: _printReceipt,
                                       onPrintReceiptChanged: _setPrintReceipt,
                                       onQuantityChanged: (index, qty) =>
@@ -1946,14 +2180,21 @@ class _CartPanel extends StatelessWidget {
     this.successMessage,
     this.errorMessage,
     this.onDismissError,
+    this.shiftBlocked = false,
+    this.showShiftWarning = false,
+    this.onShiftBlockedTap,
+    this.onGoToProfile,
     required this.isAddToExistingOrder,
     required this.orderId,
     required this.isNewOrder,
     required this.baselineQtyByMenuId,
     this.showReceiptToggle = false,
+    this.showPrinterSetup = false,
     this.showPrinterUnavailableHint = false,
     required this.printerAvailable,
+    this.printerName = '',
     required this.printerMessage,
+    this.onSetupPrinter,
     this.printReceipt = true,
     this.onPrintReceiptChanged,
     required this.onQuantityChanged,
@@ -1972,14 +2213,21 @@ class _CartPanel extends StatelessWidget {
   final String? successMessage;
   final String? errorMessage;
   final VoidCallback? onDismissError;
+  final bool shiftBlocked;
+  final bool showShiftWarning;
+  final VoidCallback? onShiftBlockedTap;
+  final VoidCallback? onGoToProfile;
   final bool isAddToExistingOrder;
   final String orderId;
   final bool isNewOrder;
   final Map<String, int> baselineQtyByMenuId;
   final bool showReceiptToggle;
+  final bool showPrinterSetup;
   final bool showPrinterUnavailableHint;
   final bool printerAvailable;
+  final String printerName;
   final String printerMessage;
+  final VoidCallback? onSetupPrinter;
   final bool printReceipt;
   final ValueChanged<bool>? onPrintReceiptChanged;
   final void Function(int index, int quantity) onQuantityChanged;
@@ -1993,6 +2241,15 @@ class _CartPanel extends StatelessWidget {
 
   final VoidCallback onClearCart;
   final String actionLabel;
+
+  Widget _withShiftBlockedTap(Widget child) {
+    if (!shiftBlocked || onShiftBlockedTap == null) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onShiftBlockedTap,
+      child: child,
+    );
+  }
 
   String _shortOrderId(String id) {
     final trimmed = id.trim();
@@ -2192,6 +2449,7 @@ class _CartPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final orderDisabled = cartItems.isEmpty || isLoading || shiftBlocked;
 
     return Card(
       color: theme.colorScheme.surfaceVariant,
@@ -2278,6 +2536,17 @@ class _CartPanel extends StatelessWidget {
                 actionLabel: 'Dismiss',
               ),
             ),
+          if (showShiftWarning)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+              child: InlineErrorBanner(
+                key: const Key('pos-cart-shift-warning'),
+                message: StaffShiftGate.notOnDutyOrderMessage,
+                severity: ErrorSeverity.warning,
+                onSecondaryAction: onGoToProfile,
+                secondaryActionLabel: 'Time In',
+              ),
+            ),
           Expanded(
             child: cartItems.isEmpty
                 ? Center(
@@ -2338,6 +2607,15 @@ class _CartPanel extends StatelessWidget {
                 ),
               ),
             ),
+          if (showPrinterSetup && onSetupPrinter != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+              child: ReceiptPrinterTile(
+                printerName: printerName,
+                connected: printerAvailable,
+                onSetup: onSetupPrinter!,
+              ),
+            ),
           if (showReceiptToggle &&
               showPrinterUnavailableHint &&
               !printerAvailable)
@@ -2352,7 +2630,11 @@ class _CartPanel extends StatelessWidget {
                 dense: true,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 title: const Text('Print receipt'),
-                subtitle: const Text('Print after this order is completed.'),
+                subtitle: Text(
+                  printerAvailable && printerName.trim().isNotEmpty
+                      ? 'Print after this order is completed via ${printerName.trim()}.'
+                      : 'Print after this order is completed.',
+                ),
                 secondary: const Icon(Icons.receipt_long_outlined),
                 value: printReceipt,
                 onChanged: isLoading ? null : onPrintReceiptChanged,
@@ -2365,118 +2647,119 @@ class _CartPanel extends StatelessWidget {
                 // completing it is a separate, deliberate action elsewhere.
                 ? SizedBox(
                     width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: cartItems.isEmpty
-                          ? null
-                          : (isLoading ? null : onCreateOrder),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: theme.colorScheme.primary,
-                        foregroundColor: theme.colorScheme.onPrimary,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                    child: _withShiftBlockedTap(
+                      ElevatedButton(
+                        onPressed: orderDisabled ? null : onCreateOrder,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: theme.colorScheme.primary,
+                          foregroundColor: theme.colorScheme.onPrimary,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
                         ),
+                        child: isLoading
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  color: theme.colorScheme.onPrimary,
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(
+                                actionLabel,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: theme.colorScheme.onPrimary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                       ),
-                      child: isLoading
-                          ? SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                color: theme.colorScheme.onPrimary,
-                                strokeWidth: 2,
-                              ),
-                            )
-                          : Text(
-                              actionLabel,
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                color: theme.colorScheme.onPrimary,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
                     ),
                   )
                 : Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton(
-                          onPressed: cartItems.isEmpty
-                              ? null
-                              : (isLoading ? null : onCreateOrder),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: theme.colorScheme.primary,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            side: BorderSide(color: theme.colorScheme.primary),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                        child: _withShiftBlockedTap(
+                          OutlinedButton(
+                            onPressed: orderDisabled ? null : onCreateOrder,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: theme.colorScheme.primary,
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              side:
+                                  BorderSide(color: theme.colorScheme.primary),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
-                          ),
-                          child: isLoading
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    color: theme.colorScheme.primary,
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.schedule,
-                                        size: 20,
-                                        color: theme.colorScheme.primary),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'Open Tab',
-                                      style:
-                                          theme.textTheme.labelLarge?.copyWith(
-                                        color: theme.colorScheme.primary,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                            child: isLoading
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      color: theme.colorScheme.primary,
+                                      strokeWidth: 2,
                                     ),
-                                  ],
-                                ),
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.schedule,
+                                          size: 20,
+                                          color: theme.colorScheme.primary),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Open Tab',
+                                        style: theme.textTheme.labelLarge
+                                            ?.copyWith(
+                                          color: theme.colorScheme.primary,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: ElevatedButton(
-                          onPressed: cartItems.isEmpty
-                              ? null
-                              : (isLoading ? null : onCompleteOrder),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.sageSuccess,
-                            foregroundColor: AppTheme.sageNavy,
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
+                        child: _withShiftBlockedTap(
+                          ElevatedButton(
+                            onPressed: orderDisabled ? null : onCompleteOrder,
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppTheme.sageSuccess,
+                              foregroundColor: AppTheme.sageNavy,
+                              padding: const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
-                          ),
-                          child: isLoading
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    color: AppTheme.sageNavy,
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.check_circle,
-                                        size: 20, color: AppTheme.sageNavy),
-                                    const SizedBox(width: 8),
-                                    Text(
-                                      'Complete',
-                                      style:
-                                          theme.textTheme.labelLarge?.copyWith(
-                                        color: AppTheme.sageNavy,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                            child: isLoading
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      color: AppTheme.sageNavy,
+                                      strokeWidth: 2,
                                     ),
-                                  ],
-                                ),
+                                  )
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.check_circle,
+                                          size: 20, color: AppTheme.sageNavy),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        'Complete',
+                                        style: theme.textTheme.labelLarge
+                                            ?.copyWith(
+                                          color: AppTheme.sageNavy,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                          ),
                         ),
                       ),
                     ],

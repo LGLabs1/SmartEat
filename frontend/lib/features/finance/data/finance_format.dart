@@ -74,6 +74,5 @@ class FinanceFormat {
     'December',
   ];
 
-  static String monthLabel(int month) =>
-      monthsLong[(month - 1).clamp(0, 11)];
+  static String monthLabel(int month) => monthsLong[(month - 1).clamp(0, 11)];
 }

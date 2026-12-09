@@ -133,7 +133,6 @@ void main() {
             'lastPurchaseCost': 10,
           },
         ],
-        damagedItems: const [],
         stockMovements: [
           {
             'itemId': 'inv-1',
@@ -150,6 +149,43 @@ void main() {
       );
 
       expect(kpi.inventoryValue, 50);
+    });
+
+    test('inventoryKpi derives waste from damaged and write-off movements', () {
+      final kpi = BusinessKpis.inventoryKpi(
+        inventoryItems: const [],
+        stockMovements: [
+          {
+            'type': 'damaged',
+            'changeBase': -2,
+            'totalCostImpact': -100,
+            'timestamp': '2026-10-05T10:00:00.000Z',
+          },
+          {
+            'type': 'writeOff',
+            'changeBase': -1,
+            'unitCostAtEvent': 25,
+            'timestamp': '2026-10-06T10:00:00.000Z',
+          },
+          {
+            'type': 'adjustDecrease',
+            'changeBase': -9,
+            'totalCostImpact': -999,
+            'timestamp': '2026-10-07T10:00:00.000Z',
+          },
+          {
+            'type': 'damaged',
+            'changeBase': -3,
+            'totalCostImpact': -30,
+            'timestamp': '2026-11-02T10:00:00.000Z',
+          },
+        ],
+        start: DateTime.utc(2026, 10, 1),
+        end: DateTime.utc(2026, 10, 31, 23, 59, 59),
+      );
+
+      expect(kpi.wasteQty, 3);
+      expect(kpi.wasteCost, 125);
     });
 
     test('payablesKpi asOf limits outstanding to bills due by month end', () {

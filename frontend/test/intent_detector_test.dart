@@ -40,7 +40,6 @@ void main() {
   });
 
   test('asks for clarification only for very short unrecognized prompts', () {
-    
     final unclear = IntentDetector.analyze('Help me');
     final clear = IntentDetector.analyze('Sales today');
 

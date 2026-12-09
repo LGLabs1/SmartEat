@@ -5,6 +5,7 @@ class PurchaseListItem {
   final double qty;
   final double unitCost;
   final bool checked;
+  final int? shelfLifeDays;
 
   PurchaseListItem({
     required this.itemId,
@@ -13,6 +14,7 @@ class PurchaseListItem {
     required this.qty,
     required this.unitCost,
     this.checked = false,
+    this.shelfLifeDays,
   });
 
   double get lineCost => qty * unitCost;
@@ -24,6 +26,7 @@ class PurchaseListItem {
     double? qty,
     double? unitCost,
     bool? checked,
+    int? shelfLifeDays,
   }) {
     return PurchaseListItem(
       itemId: itemId ?? this.itemId,
@@ -32,6 +35,7 @@ class PurchaseListItem {
       qty: qty ?? this.qty,
       unitCost: unitCost ?? this.unitCost,
       checked: checked ?? this.checked,
+      shelfLifeDays: shelfLifeDays ?? this.shelfLifeDays,
     );
   }
 
@@ -43,6 +47,11 @@ class PurchaseListItem {
       qty: (json['qty'] ?? 0).toDouble(),
       unitCost: (json['unitCost'] ?? 0).toDouble(),
       checked: json['checked'] ?? false,
+      shelfLifeDays: json['shelfLifeDays'] == null
+          ? null
+          : json['shelfLifeDays'] is num
+              ? (json['shelfLifeDays'] as num).toInt()
+              : int.tryParse(json['shelfLifeDays'].toString()),
     );
   }
 
@@ -53,5 +62,6 @@ class PurchaseListItem {
         'qty': qty,
         'unitCost': unitCost,
         'checked': checked,
+        if (shelfLifeDays != null) 'shelfLifeDays': shelfLifeDays,
       };
 }

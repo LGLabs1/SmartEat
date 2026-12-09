@@ -86,11 +86,20 @@ test('safeEqualHex compares valid hashes safely', () => {
   assert.equal(safeEqualHex('abc', 'abcd'), false);
 });
 
-test('validatePassword enforces length bounds', () => {
+test('validatePassword enforces length and complexity', () => {
   assert.equal(validatePassword('12345'), 'Password must be at least 6 characters');
-  assert.equal(validatePassword('123456'), null);
-  assert.equal(validatePassword('a'.repeat(128)), null);
-  assert.equal(validatePassword('a'.repeat(129)), 'Password must be at most 128 characters');
+  assert.equal(validatePassword('12345!'), 'Password must include at least one letter');
+  assert.equal(validatePassword('abcdef!'), 'Password must include at least one number');
+  assert.equal(validatePassword('abc123'), 'Password must include at least one special character');
+  assert.equal(validatePassword('abc123!'), null);
+
+  const maxLengthPassword = `Aa1!${'a'.repeat(124)}`;
+  assert.equal(maxLengthPassword.length, 128);
+  assert.equal(validatePassword(maxLengthPassword), null);
+  assert.equal(
+    validatePassword(`${maxLengthPassword}a`),
+    'Password must be at most 128 characters',
+  );
 });
 
 test('secondsUntil rounds up and never goes negative', () => {

@@ -1,19 +1,23 @@
-﻿class FifoLot {
+class FifoLot {
   final double qtyRemainingBase;
   final double unitCostPerBase;
+  final DateTime? expiryDate;
 
   FifoLot({
     required this.qtyRemainingBase,
     required this.unitCostPerBase,
+    this.expiryDate,
   });
 
   FifoLot copyWith({
     double? qtyRemainingBase,
     double? unitCostPerBase,
+    DateTime? expiryDate,
   }) {
     return FifoLot(
       qtyRemainingBase: qtyRemainingBase ?? this.qtyRemainingBase,
       unitCostPerBase: unitCostPerBase ?? this.unitCostPerBase,
+      expiryDate: expiryDate ?? this.expiryDate,
     );
   }
 }
@@ -29,10 +33,19 @@ class FifoConsumptionResult {
 }
 
 class FifoQueueService {
-  static List<FifoLot> addPurchase(List<FifoLot> lots, double qtyBase, double unitCostPerBase) {
+  static List<FifoLot> addPurchase(
+    List<FifoLot> lots,
+    double qtyBase,
+    double unitCostPerBase, {
+    DateTime? expiryDate,
+  }) {
     if (qtyBase <= 0 || unitCostPerBase < 0) return List<FifoLot>.from(lots);
     final newLots = List<FifoLot>.from(lots);
-    newLots.add(FifoLot(qtyRemainingBase: qtyBase, unitCostPerBase: unitCostPerBase));
+    newLots.add(FifoLot(
+      qtyRemainingBase: qtyBase,
+      unitCostPerBase: unitCostPerBase,
+      expiryDate: expiryDate,
+    ));
     return newLots;
   }
 
@@ -52,7 +65,8 @@ class FifoQueueService {
         continue;
       }
       if (lot.qtyRemainingBase <= 0) continue;
-      final take = toConsume < lot.qtyRemainingBase ? toConsume : lot.qtyRemainingBase;
+      final take =
+          toConsume < lot.qtyRemainingBase ? toConsume : lot.qtyRemainingBase;
       costImpact += take * lot.unitCostPerBase;
       toConsume -= take;
       final left = lot.qtyRemainingBase - take;

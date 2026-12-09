@@ -3,13 +3,13 @@ part of 'package:smarteat/screens/staff_management_screen.dart';
 class _StaffProfileResult {
   final String position;
   final double dailyRate;
-  final double halfDayRate;
+  final double? fullDayHours;
   final String status;
 
   _StaffProfileResult({
     required this.position,
     required this.dailyRate,
-    required this.halfDayRate,
+    required this.fullDayHours,
     required this.status,
   });
 }
@@ -21,7 +21,7 @@ class _StaffProfileDialog extends StatefulWidget {
   final String joinedDate;
   final String position;
   final double dailyRate;
-  final double halfDayRate;
+  final double? fullDayHours;
   final String status;
   final VoidCallback? onRemove;
 
@@ -32,7 +32,7 @@ class _StaffProfileDialog extends StatefulWidget {
     required this.joinedDate,
     required this.position,
     required this.dailyRate,
-    required this.halfDayRate,
+    required this.fullDayHours,
     required this.status,
     this.onRemove,
   });
@@ -44,6 +44,7 @@ class _StaffProfileDialog extends StatefulWidget {
 class _StaffProfileDialogState extends State<_StaffProfileDialog> {
   late bool _isEditing;
   late TextEditingController _positionController;
+  late TextEditingController _fullDayHoursController;
   late String _status;
 
   @override
@@ -51,12 +52,21 @@ class _StaffProfileDialogState extends State<_StaffProfileDialog> {
     super.initState();
     _isEditing = false;
     _positionController = TextEditingController(text: widget.position);
+    final hours = widget.fullDayHours;
+    _fullDayHoursController = TextEditingController(
+      text: hours == null
+          ? ''
+          : hours == hours.roundToDouble()
+              ? hours.toStringAsFixed(0)
+              : hours.toStringAsFixed(1),
+    );
     _status = widget.status;
   }
 
   @override
   void dispose() {
     _positionController.dispose();
+    _fullDayHoursController.dispose();
     super.dispose();
   }
 
@@ -133,6 +143,15 @@ class _StaffProfileDialogState extends State<_StaffProfileDialog> {
           ),
           const SizedBox(height: 12),
 
+          _buildInfoRow(
+            Icons.schedule_outlined,
+            'Full-time hours',
+            widget.fullDayHours == null
+                ? 'Uses global setting'
+                : '${widget.fullDayHours} h/day',
+          ),
+          const SizedBox(height: 12),
+
           // Status
           _buildInfoRow(
             Icons.circle,
@@ -195,6 +214,17 @@ class _StaffProfileDialogState extends State<_StaffProfileDialog> {
             ),
           ),
           const SizedBox(height: 16),
+          TextField(
+            controller: _fullDayHoursController,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(
+              labelText: 'Full-time hours per day',
+              helperText: 'Leave blank to use the global attendance setting',
+              prefixIcon: Icon(Icons.schedule_outlined),
+              suffixText: 'hours',
+            ),
+          ),
+          const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             value: _status,
             items: const [
@@ -247,10 +277,13 @@ class _StaffProfileDialogState extends State<_StaffProfileDialog> {
           ),
           FilledButton(
             onPressed: () {
+              final parsedHours =
+                  double.tryParse(_fullDayHoursController.text.trim());
               final result = _StaffProfileResult(
                 position: _positionController.text.trim(),
                 dailyRate: widget.dailyRate,
-                halfDayRate: widget.halfDayRate,
+                fullDayHours:
+                    parsedHours != null && parsedHours > 0 ? parsedHours : null,
                 status: _status,
               );
               Navigator.of(context).pop(result);

@@ -348,7 +348,6 @@ class BusinessKpis {
 
   static InventoryKpi inventoryKpi({
     required List<Map<String, dynamic>> inventoryItems,
-    required List<Map<String, dynamic>> damagedItems,
     required List<Map<String, dynamic>> stockMovements,
     DateTime? start,
     DateTime? end,
@@ -380,20 +379,22 @@ class BusinessKpis {
     }
 
     double wasteCost = 0, wasteQty = 0;
-    for (final item in damagedItems) {
-      final d = _asDate(item['createdAt']) ??
-          _asDate(item['timestamp']) ??
-          _asDate(item['date']);
+    for (final movement in stockMovements) {
+      final type = (movement['type'] ?? '').toString().toLowerCase();
+      if (type != 'damaged' && type != 'writeoff' && type != 'write_off') {
+        continue;
+      }
+      final d = _asDate(movement['timestamp']) ??
+          _asDate(movement['createdAt']) ??
+          _asDate(movement['date']);
       if (start != null && (d == null || d.isBefore(start))) continue;
       if (end != null && (d == null || d.isAfter(end))) continue;
-      final qty = _num(item['quantity']);
+      final change = _num(movement['changeBase']);
+      final qty = change.abs() > 0 ? change.abs() : _num(movement['qty']).abs();
       wasteQty += qty;
-      final total = _num(item['totalCost']);
-      if (total > 0) {
-        wasteCost += total;
-      } else {
-        wasteCost += qty * _num(item['unitCost']);
-      }
+      final impact = _num(movement['totalCostImpact']).abs();
+      wasteCost +=
+          impact > 0 ? impact : qty * _num(movement['unitCostAtEvent']).abs();
     }
 
     double consumptionQty = 0, consumptionCost = 0;

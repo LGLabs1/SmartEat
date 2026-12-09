@@ -75,7 +75,8 @@ Future<void> _openInjected(
 }
 
 void main() {
-  testWidgets('full briefing renders highlighted sections without layout '
+  testWidgets(
+      'full briefing renders highlighted sections without layout '
       'exceptions', (tester) async {
     await _open(tester, _fullBriefing());
 
@@ -92,28 +93,30 @@ void main() {
     expect(find.text('Chicken Adobo'), findsOneWidget);
     expect(find.text('INVENTORY ALERT'), findsOneWidget);
     expect(find.text('KEY RECOMMENDATION'), findsOneWidget);
-    expect(
-        find.text('Restock chicken before the lunch rush.'), findsWidgets);
+    expect(find.text('Restock chicken before the lunch rush.'), findsWidgets);
     expect(find.text('Download PDF'), findsOneWidget);
   });
 
-  testWidgets('legacy briefing without parseable fields falls back to raw '
+  testWidgets(
+      'legacy briefing without parseable fields falls back to raw '
       'text', (tester) async {
-    await _open(tester, SageBriefingContent(
-      id: 'test_2',
-      title: 'Hello',
-      summary: 'Fallback summary text.',
-      periodLabel: 'Closing briefing',
-      generatedAt: DateTime(2026, 11, 10, 20, 0),
-      recommendation: '',
-      businessHealth: '',
-      detailText: 'Just a plain old report with no labels.',
-      period: 'evening',
-    ));
+    await _open(
+        tester,
+        SageBriefingContent(
+          id: 'test_2',
+          title: 'Hello',
+          summary: 'Fallback summary text.',
+          periodLabel: 'Closing briefing',
+          generatedAt: DateTime(2026, 11, 10, 20, 0),
+          recommendation: '',
+          businessHealth: '',
+          detailText: 'Just a plain old report with no labels.',
+          period: 'evening',
+        ));
 
     expect(tester.takeException(), isNull);
-    expect(find.text('Just a plain old report with no labels.'),
-        findsOneWidget);
+    expect(
+        find.text('Just a plain old report with no labels.'), findsOneWidget);
     expect(find.text('KEY RECOMMENDATION'), findsNothing);
     expect(find.text('Download PDF'), findsOneWidget);
   });
@@ -136,8 +139,7 @@ void main() {
     expect(find.text('Morning briefing'), findsNothing);
   });
 
-  testWidgets('download button recovers when the export fails',
-      (tester) async {
+  testWidgets('download button recovers when the export fails', (tester) async {
     await _openInjected(tester, () async => throw Exception('export failed'));
     expect(tester.takeException(), isNull);
 

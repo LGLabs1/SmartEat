@@ -57,32 +57,6 @@ String staffPhone(Map<String, dynamic> data) {
   return (data['phoneNumber'] ?? '').toString().trim();
 }
 
-/// The half-day rate to use for pay, falling back to half the daily rate when
-/// no explicit half-day rate has been configured.
-double effectiveHalfDayRate({
-  required double dailyRate,
-  required double halfDayRate,
-}) {
-  if (halfDayRate > 0) return halfDayRate;
-  if (dailyRate > 0) return dailyRate / 2;
-  return 0;
-}
-
-/// Gross pay for a week: full days at the daily rate plus half days at the
-/// effective half-day rate.
-double computeGrossPay({
-  required double dailyRate,
-  required double halfDayRate,
-  required int fullDays,
-  required int halfDays,
-}) {
-  final half = effectiveHalfDayRate(
-    dailyRate: dailyRate,
-    halfDayRate: halfDayRate,
-  );
-  return (dailyRate * fullDays) + (half * halfDays);
-}
-
 DateTime staffDateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
 
 /// `yyyy-MM-dd` key used by attendance and payroll documents.

@@ -140,7 +140,6 @@ class _FinanceReportsTabState extends State<FinanceReportsTab> {
         : null;
     final inventoryKpi = BusinessKpis.inventoryKpi(
         inventoryItems: widget.inventoryItems,
-        damagedItems: widget.damagedItems,
         stockMovements: widget.stockMovements,
         start: start,
         end: end,

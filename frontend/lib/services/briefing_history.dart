@@ -5,8 +5,7 @@ const List<String> briefingPeriodOrder = ['morning', 'afternoon', 'evening'];
 
 /// Stable `yyyy-MM-dd` key for grouping briefings by calendar day.
 /// The ISO-ish format sorts correctly as a plain string.
-String briefingDateKey(DateTime dt) =>
-    '${dt.year.toString().padLeft(4, '0')}-'
+String briefingDateKey(DateTime dt) => '${dt.year.toString().padLeft(4, '0')}-'
     '${dt.month.toString().padLeft(2, '0')}-'
     '${dt.day.toString().padLeft(2, '0')}';
 

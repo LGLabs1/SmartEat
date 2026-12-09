@@ -1,4 +1,4 @@
-﻿import '../../../../../models/inventory_item.dart';
+import '../../../../../models/inventory_item.dart';
 import '../../data/models/stock_movement.dart';
 
 class HealthScoreResult {
@@ -20,15 +20,15 @@ class InventoryHealthScoreUseCase {
   }) {
     final active = items.where((i) => i.isActive).toList();
     if (active.isEmpty) {
-      return HealthScoreResult(score: 100, band: 'Excellent', factors: const {});
+      return HealthScoreResult(
+          score: 100, band: 'Excellent', factors: const {});
     }
     int outOfStock = active.where((i) => i.currentStock <= 0).length;
-    int lowStock = active
-        .where((i) => i.currentStock > 0 && i.isLowStock)
-        .length;
+    int lowStock =
+        active.where((i) => i.currentStock > 0 && i.isLowStock).length;
     final total = active.length;
-    double stockoutComponent = 100 -
-        ((outOfStock * 40 + lowStock * 15) / total).clamp(0, 100);
+    double stockoutComponent =
+        100 - ((outOfStock * 40 + lowStock * 15) / total).clamp(0, 100);
     stockoutComponent = stockoutComponent.clamp(0, 100);
 
     int overstockCount = 0;

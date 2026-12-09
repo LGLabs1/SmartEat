@@ -181,6 +181,38 @@ class StaffService {
     return {'id': updated.id, ...updated.data()!};
   }
 
+  /// Resolves the full-time hours configured for [uid], falling back to the
+  /// eatery-wide attendance setting when the staff profile has no override.
+  static Future<double> resolveFullDayHours({
+    required String eateryId,
+    required String uid,
+    required AttendanceSettings settings,
+  }) async {
+    final fallback = settings.fullDayHours > 0 ? settings.fullDayHours : 8.0;
+    try {
+      final staffDoc = await _db
+          .collection('eateries')
+          .doc(eateryId)
+          .collection('staff_profiles')
+          .doc(uid)
+          .get();
+      final fromStaff = staffDoc.data()?['fullDayHours'];
+      if (fromStaff is num && fromStaff > 0) return fromStaff.toDouble();
+
+      if (!staffDoc.exists) {
+        final adminDoc = await _db
+            .collection('eateries')
+            .doc(eateryId)
+            .collection('admin_profiles')
+            .doc(uid)
+            .get();
+        final fromAdmin = adminDoc.data()?['fullDayHours'];
+        if (fromAdmin is num && fromAdmin > 0) return fromAdmin.toDouble();
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
   /// Ends the most recent open shift for [uid].
   static Future<Map<String, dynamic>> clockOut({
     required String eateryId,
@@ -208,12 +240,17 @@ class StaffService {
 
     var duration = current.difference(timeIn);
     if (duration.isNegative) duration = Duration.zero;
+    final fullDayHours = await resolveFullDayHours(
+      eateryId: eateryId,
+      uid: uid,
+      settings: config,
+    );
     final workUnit = computeAttendanceWorkUnit(
       duration: duration,
-      fullDayHours: config.fullDayHours,
-      halfDayHours: config.halfDayHours,
+      fullDayHours: fullDayHours,
     );
     final status = attendanceStatusForUnit(workUnit);
+    final needsReview = workUnit < 1.0;
     final docId = (open['id'] ?? '').toString().trim();
     if (docId.isEmpty) {
       throw Exception('Unable to locate the open attendance record.');
@@ -239,7 +276,7 @@ class StaffService {
         'workUnit': workUnit,
         'status': status,
         'present': true,
-        'needsReview': false,
+        'needsReview': needsReview,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
@@ -258,6 +295,16 @@ class StaffService {
         .doc(eateryId)
         .collection('payroll_payouts')
         .where('weekStart', isEqualTo: weekStartKey)
+        .snapshots();
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> allPayrollPayoutsStream(
+    String eateryId,
+  ) {
+    return _db
+        .collection('eateries')
+        .doc(eateryId)
+        .collection('payroll_payouts')
         .snapshots();
   }
 
@@ -294,8 +341,8 @@ class StaffService {
     required bool isAdmin,
     required String position,
     required double dailyRate,
-    required double halfDayRate,
     required String status,
+    double? fullDayHours,
     dynamic createdAt,
   }) {
     final collection = isAdmin ? 'admin_profiles' : 'staff_profiles';
@@ -309,7 +356,8 @@ class StaffService {
       'uid': uid,
       'position': position,
       'dailyRate': dailyRate,
-      'halfDayRate': halfDayRate,
+      if (fullDayHours != null && fullDayHours > 0)
+        'fullDayHours': fullDayHours,
       'status': status,
       'updatedAt': FieldValue.serverTimestamp(),
       'createdAt': createdAt ?? FieldValue.serverTimestamp(),
@@ -342,6 +390,48 @@ class StaffService {
       'paidAt': FieldValue.serverTimestamp(),
       'createdAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
+    return payoutId;
+  }
+
+  /// Records a daily payroll payout for every unpaid full-day shift in
+  /// [paidDates]. The payout id is unique so multiple payouts can be recorded
+  /// on the same calendar day.
+  static Future<String> recordDailyPayout({
+    required String eateryId,
+    required String uid,
+    required double amount,
+    required double dailyRate,
+    required List<String> paidDates,
+    required String periodStartKey,
+    required String periodEndKey,
+    required String adminUid,
+    required String adminName,
+  }) async {
+    final payoutId =
+        '${eateryId}_${uid}_daily_${DateTime.now().toUtc().millisecondsSinceEpoch}';
+    final dates = [...paidDates]..sort();
+
+    await _db
+        .collection('eateries')
+        .doc(eateryId)
+        .collection('payroll_payouts')
+        .doc(payoutId)
+        .set({
+      'eateryId': eateryId,
+      'uid': uid,
+      'weekStart': periodStartKey,
+      'periodStart': periodStartKey,
+      'periodEnd': periodEndKey,
+      'paidDates': dates,
+      'daysPaid': dates.length,
+      'dailyRate': dailyRate,
+      'amount': amount,
+      'type': 'daily',
+      'paidByUid': adminUid,
+      'paidByName': adminName,
+      'paidAt': FieldValue.serverTimestamp(),
+      'createdAt': FieldValue.serverTimestamp(),
+    });
     return payoutId;
   }
 

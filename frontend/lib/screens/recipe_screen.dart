@@ -432,7 +432,7 @@ class _RecipeScreenState extends State<RecipeScreen> {
             const LinearProgressIndicator(minHeight: 2),
           Expanded(
             child: _isLoading && !_hasLoaded
-                ? const SkeletonRecipeList()
+                ? const SkeletonRecipeList(showHero: false, showSearch: false)
                 : _error != null
                     ? ListView(
                         padding: const EdgeInsets.all(16),

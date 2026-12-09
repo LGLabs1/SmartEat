@@ -37,17 +37,16 @@ void main() {
       expect(attendanceShiftDuration(start, null), isNull);
     });
 
-    test('work unit thresholds follow full and half day hours', () {
+    test('work unit thresholds are full-day only', () {
       double unit(int minutes) => computeAttendanceWorkUnit(
             duration: Duration(minutes: minutes),
             fullDayHours: 8,
-            halfDayHours: 4,
           );
 
       expect(unit(8 * 60), 1.0);
       expect(unit(10 * 60), 1.0);
-      expect(unit(4 * 60), 0.5);
-      expect(unit(7 * 60 + 59), 0.5);
+      expect(unit(4 * 60), 0.0);
+      expect(unit(7 * 60 + 59), 0.0);
       expect(unit(3 * 60 + 59), 0.0);
     });
 
@@ -226,12 +225,12 @@ void main() {
     test('labels cover every status', () {
       expect(attendanceStatusLabel(attendanceInProgress), 'On shift');
       expect(attendanceStatusLabel(attendancePresent), 'Full day');
-      expect(attendanceStatusLabel(attendanceHalfDay), 'Half day');
-      expect(attendanceStatusLabel(attendanceShort), 'Under half day');
+      expect(attendanceStatusLabel(attendanceHalfDay), 'Half day (legacy)');
+      expect(attendanceStatusLabel(attendanceShort), 'Needs review');
       expect(attendanceStatusLabel(attendanceIncomplete), 'Needs review');
       expect(attendanceStatusLabel(attendanceAbsent), 'Absent');
       expect(attendanceStatusForUnit(1), attendancePresent);
-      expect(attendanceStatusForUnit(0.5), attendanceHalfDay);
+      expect(attendanceStatusForUnit(0.5), attendanceShort);
       expect(attendanceStatusForUnit(0), attendanceShort);
     });
 
@@ -312,18 +311,17 @@ void main() {
     });
   });
 
-  test('attendanceStatusCountsAsWork only counts paid units', () {
+  test('attendanceStatusCountsAsWork only counts full days', () {
     expect(attendanceStatusCountsAsWork(attendancePresent), isTrue);
-    expect(attendanceStatusCountsAsWork(attendanceHalfDay), isTrue);
+    expect(attendanceStatusCountsAsWork(attendanceHalfDay), isFalse);
     expect(attendanceStatusCountsAsWork(attendanceIncomplete), isFalse);
     expect(attendanceStatusCountsAsWork(attendanceAbsent), isFalse);
   });
 
-  test('attendancePayrollWorkUnit maps stored units and statuses to pay units',
-      () {
+  test('attendancePayrollWorkUnit only pays stored full units', () {
     expect(attendancePayrollWorkUnit({'workUnit': 1}), 1.0);
-    expect(attendancePayrollWorkUnit({'workUnit': 0.5}), 0.5);
-    expect(attendancePayrollWorkUnit({'workUnit': 0.25}), 0.5);
+    expect(attendancePayrollWorkUnit({'workUnit': 0.5}), 0.0);
+    expect(attendancePayrollWorkUnit({'workUnit': 0.25}), 0.0);
     expect(attendancePayrollWorkUnit({'workUnit': 0}), 0.0);
     expect(
       attendancePayrollWorkUnit({'status': attendancePresent}),
@@ -331,13 +329,13 @@ void main() {
     );
     expect(
       attendancePayrollWorkUnit({'status': attendanceHalfDay}),
-      0.5,
+      0.0,
     );
     expect(attendancePayrollWorkUnit({'status': attendanceAbsent}), 0.0);
     expect(attendancePayrollWorkUnit({}), 0.0);
   });
 
-  test('attendanceGrossPay sums full and half units with rate fallback', () {
+  test('attendanceGrossPay pays full days only', () {
     final gross = attendanceGrossPay(
       records: [
         {'uid': 'a', 'workUnit': 1},
@@ -347,10 +345,9 @@ void main() {
         {'uid': 'missing', 'workUnit': 1},
       ],
       dailyRateByUid: const {'a': 100, 'b': 80},
-      halfDayRateByUid: const {'a': 60},
     );
 
-    expect(gross, 200);
+    expect(gross, 100);
   });
 
   test('attendanceScheduledStartFor parses valid HH:mm values', () {

@@ -73,8 +73,6 @@ class _MenuScreenState extends State<MenuScreen>
 
   bool _isAdmin = false;
 
-  bool _isApprovedStaff = false;
-
   String? _lastRoleUid;
 
   VoidCallback? _globalSearchListener;
@@ -125,9 +123,41 @@ class _MenuScreenState extends State<MenuScreen>
 
   Future<void> _setItemAvailability(
       Map<String, dynamic> item, bool value) async {
+    if (!_isAdmin) return;
+
     final id = (item['id'] ?? '').toString().trim();
 
     if (id.isEmpty) return;
+
+    if (value) {
+      final inventoryItemId = (item['inventoryItemId'] ?? '').toString().trim();
+
+      if (inventoryItemId.isNotEmpty) {
+        Map<String, dynamic>? linkedInventory;
+
+        for (final inventory in _inventoryItems) {
+          if ((inventory['id'] ?? '').toString().trim() == inventoryItemId) {
+            linkedInventory = inventory;
+            break;
+          }
+        }
+
+        final stockRaw = linkedInventory?['currentStock'];
+
+        final stock = stockRaw is num
+            ? stockRaw.toInt()
+            : int.tryParse((stockRaw ?? '').toString()) ?? 0;
+
+        if (stock <= 0) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Cannot enable an item while its stock is zero.'),
+            ),
+          );
+          return;
+        }
+      }
+    }
 
     final prev = item['isAvailable'];
 
@@ -267,14 +297,10 @@ class _MenuScreenState extends State<MenuScreen>
 
       final nextIsAdmin = _isAdminFromProfile(profile);
 
-      final nextIsStaff = _isStaffFromProfile(profile);
-
       final shouldReload = !_isAdmin && nextIsAdmin;
 
       setState(() {
         _isAdmin = nextIsAdmin;
-
-        _isApprovedStaff = nextIsStaff;
       });
 
       _ensureTabController();
@@ -287,18 +313,8 @@ class _MenuScreenState extends State<MenuScreen>
 
       setState(() {
         _isAdmin = false;
-
-        _isApprovedStaff = false;
       });
     }
-  }
-
-  bool _isStaffFromProfile(Map<String, dynamic>? profile) {
-    if (profile == null) return false;
-
-    final approved = profile['approved'];
-
-    return approved != false; // Staff is approved unless explicitly false
   }
 
   Future<void> _confirmDeleteMenuItem(Map<String, dynamic> item) async {
@@ -523,7 +539,12 @@ class _MenuScreenState extends State<MenuScreen>
 
             final needsServingsUpdate = existingServings != stock;
 
-            if (needsPriceUpdate || needsServingsUpdate) {
+            final needsAvailabilityUpdate =
+                stock <= 0 && existing['isAvailable'] != false;
+
+            if (needsPriceUpdate ||
+                needsServingsUpdate ||
+                needsAvailabilityUpdate) {
               final id = (existing['id'] ?? '').toString().trim();
 
               if (id.isNotEmpty) {
@@ -532,6 +553,7 @@ class _MenuScreenState extends State<MenuScreen>
                     id,
                     price: selling.round(),
                     availableServings: stock,
+                    isAvailable: needsAvailabilityUpdate ? false : null,
                   );
                 }());
               }
@@ -556,6 +578,7 @@ class _MenuScreenState extends State<MenuScreen>
             await ApiService.updateMenuItem(
               id,
               availableServings: 0,
+              isAvailable: false,
             );
           }());
         }
@@ -726,12 +749,7 @@ class _MenuScreenState extends State<MenuScreen>
 
   @override
   Widget build(BuildContext context) {
-    final categories = <String>{
-      for (final item in _menuItems) ...[
-        ..._extractCategories(item),
-      ]
-    }.where((c) => c.isNotEmpty).toList()
-      ..sort();
+    final categories = _categoriesInUse();
 
     final availableFilters = <String>['All', ...categories];
 
@@ -1038,8 +1056,7 @@ class _MenuScreenState extends State<MenuScreen>
                                               ? () =>
                                                   _confirmDeleteMenuItem(item)
                                               : null,
-                                          onToggleAvailability: (_isAdmin ||
-                                                  _isApprovedStaff)
+                                          onToggleAvailability: _isAdmin
                                               ? (v) =>
                                                   _setItemAvailability(item, v)
                                               : null,
@@ -1075,10 +1092,9 @@ class _MenuScreenState extends State<MenuScreen>
                                 onDelete: _isAdmin
                                     ? () => _confirmDeleteMenuItem(item)
                                     : null,
-                                onToggleAvailability:
-                                    (_isAdmin || _isApprovedStaff)
-                                        ? (v) => _setItemAvailability(item, v)
-                                        : null,
+                                onToggleAvailability: _isAdmin
+                                    ? (v) => _setItemAvailability(item, v)
+                                    : null,
                               );
                             },
                           );
@@ -1094,6 +1110,7 @@ class _MenuScreenState extends State<MenuScreen>
       context: context,
       builder: (context) => _AddItemDialog(
         inventoryItems: _inventoryItems,
+        existingCategories: _categoriesInUse(),
         onOpenInventoryCreation: _openInventoryCreationFromMenu,
         onOpenRecipeCreation: _openRecipeCreationFromMenu,
       ),
@@ -1113,6 +1130,7 @@ class _MenuScreenState extends State<MenuScreen>
         item: item,
         isAdmin: _isAdmin,
         inventoryItems: _inventoryItems,
+        existingCategories: _categoriesInUse(),
         onOpenInventoryCreation: _openInventoryCreationFromMenu,
         onOpenRecipeCreation: _openRecipeCreationFromMenu,
       ),
@@ -1163,6 +1181,14 @@ class _MenuScreenState extends State<MenuScreen>
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('You can now add your menu item.')),
     );
+  }
+
+  List<String> _categoriesInUse() {
+    final categories = <String>{
+      for (final item in _menuItems) ..._extractCategories(item),
+    }..removeWhere((category) => category.isEmpty);
+
+    return categories.toList()..sort();
   }
 
   List<String> _extractCategories(Map<String, dynamic> item) {
@@ -1563,10 +1589,13 @@ Future<bool> _confirmSourceRedirect(
 class _StockSourceField extends StatelessWidget {
   const _StockSourceField({
     required this.initialValue,
+    this.enabled = true,
     required this.onChanged,
   });
 
   final _StockSource? initialValue;
+
+  final bool enabled;
 
   final ValueChanged<_StockSource> onChanged;
 
@@ -1597,7 +1626,8 @@ class _StockSourceField extends StatelessWidget {
                     subtitle: 'Track one stock item',
                     icon: Icons.inventory_2_outlined,
                     selected: selected == _StockSource.inventory,
-                    onTap: () => select(_StockSource.inventory),
+                    onTap:
+                        enabled ? () => select(_StockSource.inventory) : null,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1607,7 +1637,7 @@ class _StockSourceField extends StatelessWidget {
                     subtitle: 'Track ingredients',
                     icon: Icons.menu_book_outlined,
                     selected: selected == _StockSource.recipe,
-                    onTap: () => select(_StockSource.recipe),
+                    onTap: enabled ? () => select(_StockSource.recipe) : null,
                   ),
                 ),
               ],
@@ -1647,7 +1677,7 @@ class _StockSourceCard extends StatelessWidget {
 
   final bool selected;
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1719,6 +1749,7 @@ class _StockSourceCard extends StatelessWidget {
 class _StockSourceSection extends StatelessWidget {
   const _StockSourceSection({
     required this.source,
+    this.enabled = true,
     required this.onSourceChanged,
     required this.inventoryItems,
     required this.recipes,
@@ -1733,6 +1764,8 @@ class _StockSourceSection extends StatelessWidget {
   });
 
   final _StockSource? source;
+
+  final bool enabled;
 
   final ValueChanged<_StockSource> onSourceChanged;
 
@@ -1775,6 +1808,7 @@ class _StockSourceSection extends StatelessWidget {
       children: [
         _StockSourceField(
           initialValue: activeSource,
+          enabled: enabled,
           onChanged: onSourceChanged,
         ),
         if (activeSource != null) ...[
@@ -1833,15 +1867,17 @@ class _StockSourceSection extends StatelessWidget {
                   (item) => _stockItemMenuItem(item, activeSource),
                 ),
               ],
-              onChanged: (value) {
-                if (value == null) return;
+              onChanged: enabled
+                  ? (value) {
+                      if (value == null) return;
 
-                if (activeSource == _StockSource.inventory) {
-                  onInventorySelected(value);
-                } else {
-                  onRecipeSelected(value);
-                }
-              },
+                      if (activeSource == _StockSource.inventory) {
+                        onInventorySelected(value);
+                      } else {
+                        onRecipeSelected(value);
+                      }
+                    }
+                  : null,
             ),
           if (items.isNotEmpty && selectedId.isNotEmpty && !selectedExists)
             Padding(
@@ -2014,8 +2050,179 @@ class _ReadOnlyCostField extends StatelessWidget {
   }
 }
 
+class _MenuCategoryPicker extends StatefulWidget {
+  final Set<String> initialCategories;
+
+  final List<String> existingCategories;
+
+  final ValueChanged<Set<String>> onChanged;
+
+  const _MenuCategoryPicker({
+    Key? key,
+    required this.initialCategories,
+    required this.existingCategories,
+    required this.onChanged,
+  }) : super(key: key);
+
+  @override
+  State<_MenuCategoryPicker> createState() => _MenuCategoryPickerState();
+}
+
+class _MenuCategoryPickerState extends State<_MenuCategoryPicker> {
+  final _customCategoryController = TextEditingController();
+
+  late final Set<String> _selectedCategories;
+
+  final Set<String> _addedCustomCategories = <String>{};
+
+  bool _showCustomCategoryInput = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedCategories = Set<String>.from(widget.initialCategories);
+  }
+
+  @override
+  void dispose() {
+    _customCategoryController.dispose();
+    super.dispose();
+  }
+
+  List<String> get _options => menuCategoryChoices(<String>[
+        ...widget.existingCategories,
+        ..._addedCustomCategories,
+      ]);
+
+  void _toggleCategory(FormFieldState<Set<String>> field, String category) {
+    setState(() {
+      if (!_selectedCategories.remove(category)) {
+        _selectedCategories.add(category);
+      } else if (_addedCustomCategories.contains(category)) {
+        _addedCustomCategories.remove(category);
+      }
+    });
+
+    field.didChange(_selectedCategories);
+    widget.onChanged(Set<String>.from(_selectedCategories));
+  }
+
+  void _addCustomCategory(FormFieldState<Set<String>> field) {
+    final raw = _customCategoryController.text.trim();
+    if (raw.isEmpty) return;
+
+    final category = _options.firstWhere(
+      (option) => option.toLowerCase() == raw.toLowerCase(),
+      orElse: () => raw,
+    );
+
+    setState(() {
+      _selectedCategories.add(category);
+      if (!widget.existingCategories.contains(category)) {
+        _addedCustomCategories.add(category);
+      }
+      _customCategoryController.clear();
+      _showCustomCategoryInput = false;
+    });
+
+    field.didChange(_selectedCategories);
+    widget.onChanged(Set<String>.from(_selectedCategories));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FormField<Set<String>>(
+      initialValue: _selectedCategories,
+      validator: (value) =>
+          (value == null || value.isEmpty) ? 'Required' : null,
+      builder: (field) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InputDecorator(
+              decoration: InputDecoration(
+                labelText: 'Select categories',
+                border: const OutlineInputBorder(
+                  borderRadius: BorderRadius.all(Radius.circular(12)),
+                ),
+                errorText: field.errorText,
+                isDense: true,
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final category in _options)
+                    FilterChip(
+                      label: Text(
+                        category,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: _selectedCategories.contains(category)
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                      selected: _selectedCategories.contains(category),
+                      onSelected: (_) => _toggleCategory(field, category),
+                    ),
+                  ActionChip(
+                    avatar: const Icon(Icons.add, size: 16),
+                    label: const Text(
+                      'Custom',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _showCustomCategoryInput = !_showCustomCategoryInput;
+                      });
+                    },
+                  ),
+                ],
+              ),
+            ),
+            if (_showCustomCategoryInput)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _customCategoryController,
+                        autofocus: true,
+                        textCapitalization: TextCapitalization.words,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _addCustomCategory(field),
+                        decoration: const InputDecoration(
+                          labelText: 'Custom category',
+                          hintText: 'e.g. Vegan Bowls',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.all(Radius.circular(12)),
+                          ),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: 'Add custom category',
+                      onPressed: () => _addCustomCategory(field),
+                      icon: const Icon(Icons.check_circle_outline),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _AddItemDialog extends StatefulWidget {
   final List<Map<String, dynamic>> inventoryItems;
+
+  final List<String> existingCategories;
 
   final Future<void> Function()? onOpenInventoryCreation;
 
@@ -2024,6 +2231,7 @@ class _AddItemDialog extends StatefulWidget {
   const _AddItemDialog({
     Key? key,
     required this.inventoryItems,
+    this.existingCategories = const <String>[],
     this.onOpenInventoryCreation,
     this.onOpenRecipeCreation,
   }) : super(key: key);
@@ -2382,49 +2590,15 @@ class _AddItemDialogState extends State<_AddItemDialog> {
                           const SizedBox(height: 16),
                           _sectionTitle(
                               context, Icons.category_outlined, 'Category *'),
-                          FormField<Set<String>>(
-                              initialValue: _selectedCategories,
-                              validator: (v) =>
-                                  (v == null || v.isEmpty) ? 'Required' : null,
-                              builder: (state) {
-                                return InputDecorator(
-                                    decoration: InputDecoration(
-                                        labelText: 'Select categories',
-                                        border: const OutlineInputBorder(
-                                            borderRadius: BorderRadius.all(
-                                                Radius.circular(12))),
-                                        errorText: state.errorText,
-                                        isDense: true),
-                                    child: Wrap(
-                                        spacing: 8,
-                                        runSpacing: 8,
-                                        children: menuCategoryOptions.map((c) {
-                                          final selected =
-                                              state.value?.contains(c) ?? false;
-
-                                          return FilterChip(
-                                              label: Text(c,
-                                                  style: TextStyle(
-                                                      fontSize: 12,
-                                                      fontWeight: selected
-                                                          ? FontWeight.w700
-                                                          : FontWeight.w500)),
-                                              selected: selected,
-                                              onSelected: (_) {
-                                                setState(() {
-                                                  if (_selectedCategories
-                                                      .contains(c)) {
-                                                    _selectedCategories
-                                                        .remove(c);
-                                                  } else {
-                                                    _selectedCategories.add(c);
-                                                  }
-                                                });
-
-                                                state.didChange(
-                                                    _selectedCategories);
-                                              });
-                                        }).toList()));
+                          _MenuCategoryPicker(
+                              initialCategories: _selectedCategories,
+                              existingCategories: widget.existingCategories,
+                              onChanged: (categories) {
+                                setState(() {
+                                  _selectedCategories
+                                    ..clear()
+                                    ..addAll(categories);
+                                });
                               }),
                           const SizedBox(height: 16),
                           Wrap(spacing: 16, runSpacing: 16, children: [
@@ -2612,7 +2786,7 @@ class _AddItemDialogState extends State<_AddItemDialog> {
         recipeId: recipeId.isEmpty ? null : recipeId,
         price: _price,
         availableServings: availability.availableServings ?? 0,
-        isAvailable: _manualIsAvailable,
+        isAvailable: _manualIsAvailable && !availability.blocksOrder,
         description: _descriptionController.text,
         imageUrl: imageUrl.isEmpty ? null : imageUrl,
         imageAlignmentX: imageUrl.isEmpty ? null : _imageAlignmentX,
@@ -2655,6 +2829,8 @@ class _EditItemDialog extends StatefulWidget {
 
   final bool isAdmin;
 
+  final List<String> existingCategories;
+
   final Future<void> Function()? onOpenInventoryCreation;
 
   final Future<void> Function()? onOpenRecipeCreation;
@@ -2664,6 +2840,7 @@ class _EditItemDialog extends StatefulWidget {
     required this.item,
     required this.isAdmin,
     required this.inventoryItems,
+    this.existingCategories = const <String>[],
     this.onOpenInventoryCreation,
     this.onOpenRecipeCreation,
   }) : super(key: key);
@@ -3047,6 +3224,7 @@ class _EditItemDialogState extends State<_EditItemDialog> {
                               'Stock Source *'),
                           _StockSourceSection(
                             source: _stockSource,
+                            enabled: widget.isAdmin,
                             onSourceChanged: _onSourceChanged,
                             inventoryItems: widget.inventoryItems,
                             recipes: _recipes,
@@ -3075,47 +3253,16 @@ class _EditItemDialogState extends State<_EditItemDialog> {
                           const SizedBox(height: 16),
                           _sectionTitle(
                               context, Icons.category_outlined, 'Category *'),
-                          FormField<Set<String>>(
-                              initialValue: _selectedCategories,
-                              validator: (v) =>
-                                  (v == null || v.isEmpty) ? 'Required' : null,
-                              builder: (state) => InputDecorator(
-                                  decoration: InputDecoration(
-                                      labelText: 'Select categories',
-                                      border: const OutlineInputBorder(
-                                          borderRadius: BorderRadius.all(
-                                              Radius.circular(12))),
-                                      errorText: state.errorText,
-                                      isDense: true),
-                                  child: Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: menuCategoryOptions.map((c) {
-                                        final selected =
-                                            state.value?.contains(c) ?? false;
-
-                                        return FilterChip(
-                                            label: Text(c,
-                                                style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: selected
-                                                        ? FontWeight.w700
-                                                        : FontWeight.w500)),
-                                            selected: selected,
-                                            onSelected: (_) {
-                                              setState(() {
-                                                if (_selectedCategories
-                                                    .contains(c)) {
-                                                  _selectedCategories.remove(c);
-                                                } else {
-                                                  _selectedCategories.add(c);
-                                                }
-                                              });
-
-                                              state.didChange(
-                                                  _selectedCategories);
-                                            });
-                                      }).toList()))),
+                          _MenuCategoryPicker(
+                              initialCategories: _selectedCategories,
+                              existingCategories: widget.existingCategories,
+                              onChanged: (categories) {
+                                setState(() {
+                                  _selectedCategories
+                                    ..clear()
+                                    ..addAll(categories);
+                                });
+                              }),
                           const SizedBox(height: 16),
                           Wrap(spacing: 16, runSpacing: 16, children: [
                             SizedBox(
@@ -3138,14 +3285,15 @@ class _EditItemDialogState extends State<_EditItemDialog> {
                               ),
                             ),
                           ]),
-                          SwitchListTile.adaptive(
-                              contentPadding: EdgeInsets.zero,
-                              title: const Text('Available on menu'),
-                              subtitle: const Text(
-                                  'Turn off to hide this item without deleting it.'),
-                              value: _manualIsAvailable,
-                              onChanged: (v) =>
-                                  setState(() => _manualIsAvailable = v)),
+                          if (widget.isAdmin)
+                            SwitchListTile.adaptive(
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('Available on menu'),
+                                subtitle: const Text(
+                                    'Turn off to hide this item without deleting it.'),
+                                value: _manualIsAvailable,
+                                onChanged: (v) =>
+                                    setState(() => _manualIsAvailable = v)),
                           const SizedBox(height: 8),
                           TextFormField(
                               controller: _descriptionController,
@@ -3285,7 +3433,7 @@ class _EditItemDialogState extends State<_EditItemDialog> {
         inventoryItemId: invId,
         recipeId: recipeId,
         availableServings: availability.availableServings ?? 0,
-        isAvailable: _manualIsAvailable,
+        isAvailable: _manualIsAvailable && !availability.blocksOrder,
         description: _descriptionController.text,
         imageUrl: _imageUrlController.text.trim(),
         imageAlignmentX: _imageAlignmentX,

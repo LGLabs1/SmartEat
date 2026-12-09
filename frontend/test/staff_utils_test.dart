@@ -73,39 +73,15 @@ void main() {
     expect(staffPhone({}), '');
   });
 
-  group('payroll math', () {
-    test('half-day rate falls back to half the daily rate', () {
-      expect(
-        effectiveHalfDayRate(dailyRate: 500, halfDayRate: 0),
-        250,
-      );
-      expect(
-        effectiveHalfDayRate(dailyRate: 500, halfDayRate: 200),
-        200,
-      );
-      expect(effectiveHalfDayRate(dailyRate: 0, halfDayRate: 0), 0);
-    });
+  test('payout summary includes daily and legacy payouts only', () {
+    final summary = staffPayoutSummary([
+      {'amount': 500, 'type': 'daily'},
+      {'amount': 500},
+      {'amount': 250, 'type': 'advance'},
+    ]);
 
-    test('gross pay uses the effective half-day rate', () {
-      expect(
-        computeGrossPay(
-          dailyRate: 500,
-          halfDayRate: 0,
-          fullDays: 3,
-          halfDays: 2,
-        ),
-        2000,
-      );
-      expect(
-        computeGrossPay(
-          dailyRate: 500,
-          halfDayRate: 220,
-          fullDays: 1,
-          halfDays: 1,
-        ),
-        720,
-      );
-    });
+    expect(summary.paid, 1000);
+    expect(summary.count, 2);
   });
 
   group('auto-mark dates', () {

@@ -2,7 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:smarteat/services/briefing_history.dart';
 import 'package:smarteat/widgets/sage_briefing_card.dart';
 
-SageBriefingContent _briefing(String period, DateTime at) => SageBriefingContent(
+SageBriefingContent _briefing(String period, DateTime at) =>
+    SageBriefingContent(
       id: '${briefingDateKey(at)}_$period',
       title: 'title',
       summary: 'summary',
@@ -32,12 +33,15 @@ void main() {
 
   group('period helpers', () {
     test('rank orders morning before afternoon before evening', () {
-      expect(briefingPeriodRank('morning'), lessThan(briefingPeriodRank('afternoon')));
-      expect(briefingPeriodRank('afternoon'), lessThan(briefingPeriodRank('evening')));
+      expect(briefingPeriodRank('morning'),
+          lessThan(briefingPeriodRank('afternoon')));
+      expect(briefingPeriodRank('afternoon'),
+          lessThan(briefingPeriodRank('evening')));
     });
 
     test('unknown period ranks after known ones', () {
-      expect(briefingPeriodRank('midnight'), greaterThan(briefingPeriodRank('evening')));
+      expect(briefingPeriodRank('midnight'),
+          greaterThan(briefingPeriodRank('evening')));
     });
 
     test('short labels are presentable', () {

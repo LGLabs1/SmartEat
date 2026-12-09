@@ -11,7 +11,6 @@ class AdminAttendanceCalendar extends StatefulWidget {
     required this.records,
     required this.usersByUid,
     this.dailyRateByUid = const <String, double>{},
-    this.halfDayRateByUid = const <String, double>{},
     required this.selectedMonth,
     required this.isLoading,
     required this.onMonthChanged,
@@ -22,7 +21,6 @@ class AdminAttendanceCalendar extends StatefulWidget {
   final List<Map<String, dynamic>> records;
   final Map<String, Map<String, dynamic>> usersByUid;
   final Map<String, double> dailyRateByUid;
-  final Map<String, double> halfDayRateByUid;
   final DateTime selectedMonth;
   final bool isLoading;
   final ValueChanged<DateTime> onMonthChanged;
@@ -316,12 +314,10 @@ class _AdminAttendanceCalendarState extends State<AdminAttendanceCalendar> {
     final monthGross = attendanceGrossPay(
       records: monthRecords,
       dailyRateByUid: widget.dailyRateByUid,
-      halfDayRateByUid: widget.halfDayRateByUid,
     );
     final selectedGross = attendanceGrossPay(
       records: recordsByDate[selectedKey] ?? const <Map<String, dynamic>>[],
       dailyRateByUid: widget.dailyRateByUid,
-      halfDayRateByUid: widget.halfDayRateByUid,
     );
 
     return LayoutBuilder(
@@ -1382,13 +1378,13 @@ _StatusVisual _statusVisual(
       );
     case attendanceHalfDay:
       return const _StatusVisual(
-        label: 'Half day',
+        label: 'Half day (legacy)',
         color: AppTheme.warning,
         icon: Icons.remove,
       );
     case attendanceShort:
       return _StatusVisual(
-        label: 'Under half day',
+        label: 'Needs review',
         color: scheme.error,
         icon: Icons.error_outline,
       );

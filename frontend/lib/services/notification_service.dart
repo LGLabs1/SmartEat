@@ -10,6 +10,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../utils/notification_visibility.dart';
+import '../utils/quiet_hours.dart';
 import 'api_service.dart';
 
 @pragma('vm:entry-point')
@@ -54,6 +55,9 @@ class NotificationService {
   bool _orderAlertsEnabled = true;
   bool _attendanceRemindersEnabled = true;
   int _billReminderDays = 3; // Days before due date to remind
+  bool _quietHoursEnabled = false;
+  String _quietHoursStart = QuietHours.defaultStart;
+  String _quietHoursEnd = QuietHours.defaultEnd;
 
   // Getters
   String? get fcmToken => _fcmToken;
@@ -63,6 +67,15 @@ class NotificationService {
   bool get orderAlertsEnabled => _orderAlertsEnabled;
   bool get attendanceRemindersEnabled => _attendanceRemindersEnabled;
   int get billReminderDays => _billReminderDays;
+  bool get quietHoursEnabled => _quietHoursEnabled;
+  String get quietHoursStart => _quietHoursStart;
+  String get quietHoursEnd => _quietHoursEnd;
+
+  bool get isQuietHoursNow => QuietHours.isQuiet(
+        enabled: _quietHoursEnabled,
+        start: _quietHoursStart,
+        end: _quietHoursEnd,
+      );
 
   /// Initialize the notification service
   Future<void> initialize() async {
@@ -623,7 +636,10 @@ class NotificationService {
     required String title,
     required String body,
     String? payload,
+    bool respectQuietHours = true,
   }) async {
+    if (respectQuietHours && isQuietHoursNow) return;
+
     const androidDetails = AndroidNotificationDetails(
       'smarteat_channel',
       'Smart Eat Notifications',
@@ -662,6 +678,7 @@ class NotificationService {
     bool preserveReadState = false,
     Map<String, dynamic>? data,
     bool persist = true,
+    bool bypassQuietHours = false,
   }) async {
     if (persist) {
       await persistFeedNotification(
@@ -685,6 +702,7 @@ class NotificationService {
       title: title,
       body: body,
       payload: payload,
+      respectQuietHours: !bypassQuietHours,
     );
   }
 
@@ -705,6 +723,9 @@ class NotificationService {
     _orderAlertsEnabled = true;
     _attendanceRemindersEnabled = true;
     _billReminderDays = 3;
+    _quietHoursEnabled = false;
+    _quietHoursStart = QuietHours.defaultStart;
+    _quietHoursEnd = QuietHours.defaultEnd;
     try {
       final doc = await FirebaseFirestore.instance
           .collection('user_preferences')
@@ -718,6 +739,15 @@ class NotificationService {
       _orderAlertsEnabled = data['orderAlertsEnabled'] ?? true;
       _attendanceRemindersEnabled = data['attendanceRemindersEnabled'] ?? true;
       _billReminderDays = data['billReminderDays'] ?? 3;
+      _quietHoursEnabled = data['quietHoursEnabled'] == true;
+      _quietHoursStart = QuietHours.normalize(
+        data['quietHoursStart']?.toString(),
+        fallback: QuietHours.defaultStart,
+      );
+      _quietHoursEnd = QuietHours.normalize(
+        data['quietHoursEnd']?.toString(),
+        fallback: QuietHours.defaultEnd,
+      );
     } catch (_) {}
   }
 
@@ -737,6 +767,9 @@ class NotificationService {
         'orderAlertsEnabled': _orderAlertsEnabled,
         'attendanceRemindersEnabled': _attendanceRemindersEnabled,
         'billReminderDays': _billReminderDays,
+        'quietHoursEnabled': _quietHoursEnabled,
+        'quietHoursStart': _quietHoursStart,
+        'quietHoursEnd': _quietHoursEnd,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     } catch (e) {}
@@ -770,6 +803,23 @@ class NotificationService {
 
   Future<void> setBillReminderDays(int days) async {
     _billReminderDays = days.clamp(1, 30);
+    await savePreferences();
+  }
+
+  Future<void> setQuietHoursEnabled(bool enabled) async {
+    _quietHoursEnabled = enabled;
+    await savePreferences();
+  }
+
+  Future<void> setQuietHoursStart(String value) async {
+    _quietHoursStart =
+        QuietHours.normalize(value, fallback: QuietHours.defaultStart);
+    await savePreferences();
+  }
+
+  Future<void> setQuietHoursEnd(String value) async {
+    _quietHoursEnd =
+        QuietHours.normalize(value, fallback: QuietHours.defaultEnd);
     await savePreferences();
   }
 

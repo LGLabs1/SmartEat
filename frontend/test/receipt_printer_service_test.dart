@@ -43,6 +43,41 @@ void main() {
     expect(text, contains('Amount Received'));
     expect(text, contains('Change'));
     expect(text, contains('Thank you!'));
+    expect(text, contains('Powered by SmartEat'));
+  });
+
+  test('uses a custom receipt footer when provided', () {
+    final bytes = ReceiptPrinterService.buildOrderReceipt(
+      orderId: 'X3',
+      items: [
+        {'name': 'Water', 'quantity': 1, 'price': 20, 'subtotal': 20},
+      ],
+      totalAmount: 20,
+      paymentMethod: 'cash',
+      createdAt: DateTime(2026, 1, 2, 3, 4),
+      footer: 'Salamat! Visit us again.',
+    );
+
+    final text = textOf(bytes);
+    expect(text, contains('Salamat! Visit us again.'));
+    expect(text, isNot(contains('Powered by SmartEat')));
+  });
+
+  test('omits the footer line when it is blank', () {
+    final bytes = ReceiptPrinterService.buildOrderReceipt(
+      orderId: 'X4',
+      items: [
+        {'name': 'Water', 'quantity': 1, 'price': 20, 'subtotal': 20},
+      ],
+      totalAmount: 20,
+      paymentMethod: 'cash',
+      createdAt: DateTime(2026, 1, 2, 3, 4),
+      footer: '   ',
+    );
+
+    final text = textOf(bytes);
+    expect(text, contains('Thank you!'));
+    expect(text, isNot(contains('Powered by SmartEat')));
   });
 
   test('sanitizes non-ASCII characters for the printer code page', () {

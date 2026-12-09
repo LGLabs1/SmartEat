@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smarteat/screens/register_screen.dart';
 import 'package:smarteat/theme.dart';
+import 'package:smarteat/utils/password_policy.dart';
 
 class _FakeFirebasePlatform extends FirebasePlatform {
   _FakeFirebasePlatform() {
@@ -223,6 +224,40 @@ void main() {
     expect(password.autofillHints, isEmpty);
     expect(confirm.autofillHints, isNotNull);
     expect(confirm.autofillHints, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('password field explains and enforces the signup policy',
+      (tester) async {
+    Finder fieldWithLabel(String label) {
+      return find.ancestor(
+        of: find.text(label),
+        matching: find.byType(TextFormField),
+      );
+    }
+
+    await setSurface(tester, const Size(1200, 900));
+    await tester.pumpWidget(buildDirectRegisterApp());
+    await settleAuthUi(tester);
+
+    await tester.enterText(fieldWithLabel('First Name'), 'Juan');
+    await tester.enterText(fieldWithLabel('Last Name'), 'Dela Cruz');
+    await tester.enterText(fieldWithLabel('Eatery Name'), 'Test Eatery');
+    await tester.enterText(fieldWithLabel('Phone Number'), '09171234567');
+    await tester.tap(find.byKey(const Key('register-continue')));
+    await settleAuthUi(tester);
+
+    expect(find.text(PasswordPolicy.helperText), findsOneWidget);
+
+    await tester.enterText(fieldWithLabel('Password'), 'abcdef');
+    await tester.enterText(fieldWithLabel('Confirm Password'), 'abcdef');
+    await tester.tap(find.byKey(const Key('register-sign-up')));
+    await settleAuthUi(tester);
+
+    expect(
+      find.text('Password must include at least one number'),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 

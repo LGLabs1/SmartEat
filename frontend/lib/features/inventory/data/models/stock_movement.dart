@@ -1,4 +1,4 @@
-﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 enum StockMovementType {
   purchase,
@@ -110,12 +110,17 @@ class StockMovement {
     if (v is String) {
       final s = v.toLowerCase();
       if (s == 'purchase') return StockMovementType.purchase;
-      if (s == 'adjustincrease' || s == 'adjust_increase') return StockMovementType.adjustIncrease;
-      if (s == 'adjustdecrease' || s == 'adjust_decrease') return StockMovementType.adjustDecrease;
-      if (s == 'saleconsumption' || s == 'sale_consumption') return StockMovementType.saleConsumption;
-      if (s == 'writeoff' || s == 'write_off') return StockMovementType.writeOff;
+      if (s == 'adjustincrease' || s == 'adjust_increase')
+        return StockMovementType.adjustIncrease;
+      if (s == 'adjustdecrease' || s == 'adjust_decrease')
+        return StockMovementType.adjustDecrease;
+      if (s == 'saleconsumption' || s == 'sale_consumption')
+        return StockMovementType.saleConsumption;
+      if (s == 'writeoff' || s == 'write_off')
+        return StockMovementType.writeOff;
       if (s == 'damaged') return StockMovementType.damaged;
-      if (s == 'countcorrection' || s == 'count_correction') return StockMovementType.countCorrection;
+      if (s == 'countcorrection' || s == 'count_correction')
+        return StockMovementType.countCorrection;
     }
     return StockMovementType.adjustIncrease;
   }

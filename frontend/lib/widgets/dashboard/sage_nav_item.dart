@@ -60,7 +60,8 @@ class _SageNavItemState extends State<SageNavItem> {
           selected: widget.selected,
           leading: widget.badgeCount > 0
               ? Badge(
-                  label: Text('${widget.badgeCount > 99 ? '99+' : widget.badgeCount}'),
+                  label: Text(
+                      '${widget.badgeCount > 99 ? '99+' : widget.badgeCount}'),
                   backgroundColor: AppTheme.error,
                   child: Icon(
                     widget.icon,

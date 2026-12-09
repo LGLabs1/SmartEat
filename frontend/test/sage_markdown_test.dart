@@ -33,8 +33,7 @@ void main() {
       final blocks = parseSageMarkdown('> line one\n> line two\nplain');
       expect(blocks, hasLength(2));
       expect(blocks[0], isA<SageCallout>());
-      expect((blocks[0] as SageCallout).runs.single.text,
-          'line one\nline two');
+      expect((blocks[0] as SageCallout).runs.single.text, 'line one\nline two');
       expect(blocks[1], isA<SageParagraph>());
     });
 
@@ -74,8 +73,7 @@ void main() {
   });
 
   group('SageMarkdown widget', () {
-    testWidgets('renders bold runs with the highlight color',
-        (tester) async {
+    testWidgets('renders bold runs with the highlight color', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Material(
@@ -98,8 +96,7 @@ void main() {
       expect(bold.style?.color, Colors.blue);
     });
 
-    testWidgets('renders a callout as a distinct container',
-        (tester) async {
+    testWidgets('renders a callout as a distinct container', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Material(
@@ -114,10 +111,12 @@ void main() {
       );
 
       final container = tester.widget<Container>(
-        find.ancestor(
-          of: find.textContaining('Do this next'),
-          matching: find.byType(Container),
-        ).first,
+        find
+            .ancestor(
+              of: find.textContaining('Do this next'),
+              matching: find.byType(Container),
+            )
+            .first,
       );
       expect(container.decoration, isA<BoxDecoration>());
       final deco = container.decoration! as BoxDecoration;

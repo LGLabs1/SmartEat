@@ -18,6 +18,7 @@ import '../features/finance/data/finance_format.dart';
 import '../features/finance/data/finance_metrics.dart';
 import '../features/staff/data/staff_service.dart';
 import '../features/staff/presentation/screens/my_payroll_screen.dart';
+import '../utils/attendance_utils.dart';
 import '../utils/phone_utils.dart';
 import '../utils/staff_utils.dart';
 import '../widgets/app_brand.dart';
@@ -1692,18 +1693,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     label: 'Menu',
                     index: _staffMenuTab,
                   ),
-                  SageNavItem(
-                    icon: Icons.lunch_dining_outlined,
-                    label: 'Staff meal',
-                    selected: false,
-                    onTap: () {
-                      _closeSidebarOnNarrow();
-                      showDialog<void>(
-                        context: context,
-                        builder: (_) => const StaffMealDialog(),
-                      );
-                    },
-                  ),
                   _buildNavItem(
                     icon: Icons.payments_outlined,
                     label: 'My payroll',
@@ -1721,15 +1710,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     Navigator.of(context).pushNamed('/notifications');
                   },
                 ),
-                SageNavItem(
-                  icon: Icons.settings_outlined,
-                  label: 'Settings',
-                  selected: false,
-                  onTap: () {
-                    _closeSidebarOnNarrow();
-                    Navigator.of(context).pushNamed('/settings');
-                  },
-                ),
+                if (_isAdmin)
+                  SageNavItem(
+                    icon: Icons.settings_outlined,
+                    label: 'Settings',
+                    selected: false,
+                    onTap: () {
+                      _closeSidebarOnNarrow();
+                      Navigator.of(context).pushNamed('/settings');
+                    },
+                  ),
                 SageNavItem(
                   icon: Icons.person_outline,
                   label: 'Profile',
@@ -1836,7 +1826,6 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
   List<Map<String, dynamic>> _itemPerformance = const [];
   List<Map<String, dynamic>> _stockMovements = const [];
   List<Map<String, dynamic>> _inventoryItems = const [];
-  List<Map<String, dynamic>> _damagedItems = const [];
 
   // Aggregated KPIs. Single source of truth for every metric tile.
   DashboardModel? _model;
@@ -1911,7 +1900,6 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
           : const <String, dynamic>{};
       final itemPerformance = dashboardNestedMapList(itemPerfRaw, 'items');
       final stockMovements = asList(results[3]);
-      final damagedItems = asList(results[4]);
 
       // Aggregated KPI model. Skipped when eateryId is unavailable so the
       // list cards below still render rather than failing the whole load.
@@ -1944,7 +1932,6 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
         _itemPerformance = itemPerformance;
         _stockMovements = stockMovements;
         _inventoryItems = model?.inventoryItems ?? const [];
-        _damagedItems = damagedItems;
         _trendPoints = trendPoints;
         _trendForecast = trendForecast;
         _isLoading = false;
@@ -2000,9 +1987,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
               final data = doc.data();
               final uid = (data['uid'] ?? '').toString().trim();
               if (uid.isEmpty) continue;
-              final rawUnit = data['workUnit'];
-              final workUnit = rawUnit is num ? rawUnit.toDouble() : 0.0;
-              if (data['present'] == true || workUnit > 0) {
+              if (attendancePayrollWorkUnit(data) >= 1.0) {
                 presentUids.add(uid);
               }
             }
@@ -2198,9 +2183,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
                 : 0))
         : (mtdNetSales - opExMtd - cogs.amount);
     final inv = BusinessKpis.inventoryKpi(
-        inventoryItems: _inventoryItems,
-        stockMovements: _stockMovements,
-        damagedItems: _damagedItems);
+        inventoryItems: _inventoryItems, stockMovements: _stockMovements);
     final payablesKpi = BusinessKpis.payablesKpi(_payables, now: now);
 
     final currency = NumberFormat.currency(symbol: '\u20B1', decimalDigits: 2);
@@ -2293,7 +2276,8 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final crossAxisCount = width >= 1100 ? 4 : (width >= 300 ? 3 : 2);
+        final crossAxisCount = 3;
+        final childAspectRatio = width >= 900 ? 2.6 : 1.45;
 
         return GridView.builder(
           shrinkWrap: true,
@@ -2302,7 +2286,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
             crossAxisCount: crossAxisCount,
             crossAxisSpacing: 10,
             mainAxisSpacing: 10,
-            childAspectRatio: crossAxisCount == 4 ? 2.6 : 1.45,
+            childAspectRatio: childAspectRatio,
           ),
           itemCount: tiles.length,
           itemBuilder: (context, index) => tiles[index],

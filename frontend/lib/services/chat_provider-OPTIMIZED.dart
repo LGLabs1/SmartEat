@@ -59,7 +59,7 @@ class ChatProvider extends ChangeNotifier {
   Future<void> checkStatus() async {
     _isCheckingStatus = true;
     notifyListeners();
-    
+
     int retries = 2;
     while (retries > 0) {
       try {
@@ -78,7 +78,7 @@ class ChatProvider extends ChangeNotifier {
         await Future.delayed(const Duration(milliseconds: 500));
       }
     }
-    
+
     _isCheckingStatus = false;
     notifyListeners();
   }
@@ -87,11 +87,12 @@ class ChatProvider extends ChangeNotifier {
   Future<void> sendMessage(String text) async {
     final trimmedText = text.trim();
     if (trimmedText.isEmpty) return;
-    
+
     if (!_ollamaOnline) {
       _messages.add(ChatMessage(
         role: 'assistant',
-        content: '⚠️ Ollama is not running.\n\nPlease start Ollama:\n`ollama serve`\n\nThen try again.',
+        content:
+            '⚠️ Ollama is not running.\n\nPlease start Ollama:\n`ollama serve`\n\nThen try again.',
         timestamp: DateTime.now(),
       ));
       notifyListeners();
@@ -111,20 +112,20 @@ class ChatProvider extends ChangeNotifier {
     try {
       // OPTIMIZATION: Send only recent history (last 5 exchanges) for faster processing
       final allMessages = _messages.where((m) => m.role != 'system').toList();
-      final historyStartIdx = allMessages.length > 10
-          ? allMessages.length - 10
-          : 0;
+      final historyStartIdx =
+          allMessages.length > 10 ? allMessages.length - 10 : 0;
       final history = allMessages.sublist(historyStartIdx);
       final historyJson = history.map((m) => m.toJson()).toList();
 
       print('📤 Sending message (history: ${history.length} messages)...');
-      
+
       final response = await ApiService.sendChatMessage(
         message: trimmedText,
         history: historyJson,
       ).timeout(
         const Duration(seconds: 65),
-        onTimeout: () => throw TimeoutException('AI response took too long (>65s)'),
+        onTimeout: () =>
+            throw TimeoutException('AI response took too long (>65s)'),
       );
 
       final assistantContent = response['response'] ??
@@ -133,13 +134,11 @@ class ChatProvider extends ChangeNotifier {
 
       _messages.add(ChatMessage(
         role: 'assistant',
-        content: wasCached 
-            ? '⚡ $assistantContent' 
-            : assistantContent,
+        content: wasCached ? '⚡ $assistantContent' : assistantContent,
         timestamp: DateTime.now(),
         cached: wasCached,
       ));
-      
+
       if (wasCached) {
         print('✓ Got cached response');
       }
@@ -157,12 +156,11 @@ class ChatProvider extends ChangeNotifier {
     } catch (e) {
       _lastError = 'Failed to get response';
       print('❌ Chat error: $e');
-      
+
       if (e.toString().contains('Connection refused')) {
         _messages.add(ChatMessage(
           role: 'assistant',
-          content:
-              '❌ Backend connection failed.\n\n'
+          content: '❌ Backend connection failed.\n\n'
               'Please ensure:\n'
               '1. Backend server is running\n'
               '2. Ollama is started (`ollama serve`)\n'
@@ -172,8 +170,7 @@ class ChatProvider extends ChangeNotifier {
       } else {
         _messages.add(ChatMessage(
           role: 'assistant',
-          content:
-              '❌ Error: ${e.toString().replaceAll('Exception: ', '')}\n\n'
+          content: '❌ Error: ${e.toString().replaceAll('Exception: ', '')}\n\n'
               'Please try again or restart the app.',
           timestamp: DateTime.now(),
         ));
@@ -189,7 +186,8 @@ class ChatProvider extends ChangeNotifier {
     if (!_ollamaOnline) {
       _messages.add(ChatMessage(
         role: 'assistant',
-        content: '⚠️ Cannot fetch insights: Ollama is offline.\n\nStart Ollama first: `ollama serve`',
+        content:
+            '⚠️ Cannot fetch insights: Ollama is offline.\n\nStart Ollama first: `ollama serve`',
         timestamp: DateTime.now(),
       ));
       notifyListeners();
@@ -202,12 +200,12 @@ class ChatProvider extends ChangeNotifier {
 
     try {
       print('📊 Fetching AI insights...');
-      
+
       final response = await ApiService.getAIInsights().timeout(
         const Duration(seconds: 65),
         onTimeout: () => throw TimeoutException('Insights request timeout'),
       );
-      
+
       final data = response['data'];
       if (data == null) {
         throw Exception('No data returned');
@@ -225,24 +223,22 @@ class ChatProvider extends ChangeNotifier {
             '**AI Analysis:**\n$summary',
         timestamp: DateTime.now(),
       ));
-      
+
       print('✓ Insights loaded successfully');
     } on TimeoutException catch (e) {
       _lastError = 'Insights request timeout';
       _messages.add(ChatMessage(
         role: 'assistant',
-        content:
-            '⏱️ Insights request timed out. Please try again in a moment.',
+        content: '⏱️ Insights request timed out. Please try again in a moment.',
         timestamp: DateTime.now(),
       ));
     } catch (e) {
       _lastError = 'Failed to fetch insights';
       print('❌ Insights error: $e');
-      
+
       _messages.add(ChatMessage(
         role: 'assistant',
-        content:
-            '❌ Could not fetch insights.\n\n'
+        content: '❌ Could not fetch insights.\n\n'
             'Error: ${e.toString().replaceAll('Exception: ', '')}\n\n'
             'Please check your connection and try again.',
         timestamp: DateTime.now(),

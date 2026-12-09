@@ -156,7 +156,7 @@ class _SummaryCard extends StatelessWidget {
       icon: Icons.account_balance_wallet_outlined,
       badge: '${summary.count} ${summary.count == 1 ? 'record' : 'records'}',
       child: _SummaryTile(
-        label: 'Weekly payouts',
+        label: 'Total payouts',
         value: _money(summary.paid),
         color: AppTheme.sageSuccess,
       ),
@@ -221,13 +221,28 @@ class _PayoutCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final weekStart = (payout['weekStart'] ?? '').toString().trim();
+    final periodStart =
+        (payout['periodStart'] ?? payout['weekStart'] ?? '').toString().trim();
+    final periodEnd = (payout['periodEnd'] ?? '').toString().trim();
+    final daysPaid =
+        payout['daysPaid'] is num ? (payout['daysPaid'] as num).toInt() : null;
+    final type = (payout['type'] ?? 'weekly').toString().trim().toLowerCase();
     final amountRaw = payout['amount'];
     final amount = amountRaw is num ? amountRaw.toDouble() : 0.0;
     final paidBy = (payout['paidByName'] ?? '').toString().trim();
     final paidAt = _formatDate(payout['paidAt'] ?? payout['createdAt']);
 
+    final typeLabel = type == 'daily' ? 'Daily payout' : 'Weekly payout';
+    final periodTitle = daysPaid != null
+        ? '$daysPaid ${daysPaid == 1 ? 'day' : 'days'}'
+            '${periodStart.isEmpty ? '' : ' · $periodStart'}'
+            '${periodEnd.isEmpty || periodEnd == periodStart ? '' : ' to $periodEnd'}'
+        : weekStart.isEmpty
+            ? 'Unknown period'
+            : 'Week of $weekStart';
+
     final details = <String>[
-      'Weekly payout',
+      typeLabel,
       if (paidBy.isNotEmpty) 'by $paidBy',
       if (paidAt.isNotEmpty) paidAt,
     ];
@@ -248,7 +263,7 @@ class _PayoutCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  weekStart.isEmpty ? 'Unknown week' : 'Week of $weekStart',
+                  periodTitle,
                   style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 4),
@@ -320,11 +335,11 @@ class _Message extends StatelessWidget {
 String _money(double value) => '₱${value.toStringAsFixed(2)}';
 
 int _comparePayouts(Map<String, dynamic> a, Map<String, dynamic> b) {
-  final aWeek = (a['weekStart'] ?? '').toString();
-  final bWeek = (b['weekStart'] ?? '').toString();
-  final byWeek = bWeek.compareTo(aWeek);
-  if (byWeek != 0) return byWeek;
-  return _paidAtMillis(b).compareTo(_paidAtMillis(a));
+  final byPaidAt = _paidAtMillis(b).compareTo(_paidAtMillis(a));
+  if (byPaidAt != 0) return byPaidAt;
+  final aPeriod = (a['periodEnd'] ?? a['weekStart'] ?? '').toString();
+  final bPeriod = (b['periodEnd'] ?? b['weekStart'] ?? '').toString();
+  return bPeriod.compareTo(aPeriod);
 }
 
 int _paidAtMillis(Map<String, dynamic> payout) {

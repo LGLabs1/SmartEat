@@ -6,6 +6,9 @@ class StaffShiftGate {
   static const String staffNeedsTimeInMessage =
       'Time in required before creating or completing orders.';
 
+  static const String notOnDutyOrderMessage =
+      'You are not on duty. Time in from your Profile before creating or completing orders.';
+
   static bool isStaffRole(String? role) =>
       (role ?? '').trim().toLowerCase() == 'staff';
 
@@ -14,6 +17,12 @@ class StaffShiftGate {
     return normalized == 'admin' ||
         normalized == 'manager' ||
         normalized == 'owner';
+  }
+
+  static bool isTimeInRequiredError(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('time in required') ||
+        text.contains(staffNeedsTimeInMessage.toLowerCase());
   }
 
   static Future<Map<String, dynamic>?> findOpenShift({
@@ -62,6 +71,23 @@ class StaffShiftGate {
     return latest;
   }
 
+  static Future<bool> hasOpenShiftForStaff({
+    required FirebaseFirestore db,
+    required String eateryId,
+    required String uid,
+    required String? role,
+    DateTime? now,
+  }) async {
+    if (!isStaffRole(role) || isPrivilegedRole(role)) return true;
+    final openShift = await findOpenShift(
+      db: db,
+      eateryId: eateryId,
+      uid: uid,
+      now: now,
+    );
+    return openShift != null;
+  }
+
   static Future<void> requireOpenShiftForStaff({
     required FirebaseFirestore db,
     required String eateryId,
@@ -69,14 +95,14 @@ class StaffShiftGate {
     required String? role,
     DateTime? now,
   }) async {
-    if (!isStaffRole(role) || isPrivilegedRole(role)) return;
-    final openShift = await findOpenShift(
+    final allowed = await hasOpenShiftForStaff(
       db: db,
       eateryId: eateryId,
       uid: uid,
+      role: role,
       now: now,
     );
-    if (openShift == null) {
+    if (!allowed) {
       throw Exception(staffNeedsTimeInMessage);
     }
   }

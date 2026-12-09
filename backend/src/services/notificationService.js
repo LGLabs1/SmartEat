@@ -1,10 +1,12 @@
 const { admin, db } = require('../config/firebase');
 
-// `syncSystemNotifications` fans out four tenant-wide collection reads (users,
-// inventory, orders, payables). The client polls it from several screens, so
-// collapse repeat calls for the same eatery into one run per minute.
+// `syncSystemNotifications` fans out several tenant reads (users, inventory,
+// orders, payables, attendance and staff profiles). The client polls it from
+// several screens, so collapse repeat calls for the same eatery into one run
+// per minute.
 const systemSyncCache = new Map();
 const SYSTEM_SYNC_TTL_MS = 60 * 1000;
+const TIMEOUT_SOON_MS = 15 * 60 * 1000;
 
 const VALID_ROLES = new Set(['admin', 'manager', 'staff', 'all']);
 const SENSITIVE_TYPES = new Set([
@@ -310,13 +312,20 @@ async function loadAttendanceRules(tenant) {
 
 async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
   const specs = [];
-  const settings = await loadAttendanceRules(tenant);
-  const attendanceSnap = await db
-    .collection('eateries')
-    .doc(tenant)
-    .collection('staff_attendance')
-    .where('date', '==', today)
-    .get();
+  const [settings, attendanceSnap, profilesSnap] = await Promise.all([
+    loadAttendanceRules(tenant),
+    db
+      .collection('eateries')
+      .doc(tenant)
+      .collection('staff_attendance')
+      .where('date', '==', today)
+      .get(),
+    db
+      .collection('eateries')
+      .doc(tenant)
+      .collection('staff_profiles')
+      .get(),
+  ]);
 
   const names = new Map();
   for (const doc of snapshotDocs(usersSnap)) {
@@ -328,6 +337,13 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
       doc.id,
       full || cleanText(data.name || data.displayName || data.email, 120) || 'Staff member',
     );
+  }
+
+  const staffHours = new Map();
+  for (const doc of snapshotDocs(profilesSnap)) {
+    const data = doc.data() || {};
+    const hours = numberValue(data.fullDayHours);
+    if (hours > 0) staffHours.set(doc.id, hours);
   }
 
   const now = Date.now();
@@ -383,15 +399,40 @@ async function buildAttendanceNotificationSpecs({ tenant, usersSnap, today }) {
     }
 
     const timeInMillis = toMillis(data.timeIn);
+    const fullDayHours = staffHours.get(uid) || settings.fullDayHours;
     const expectedMillis = timeInMillis
       ? timeInMillis +
-        settings.fullDayHours * 60 * 60 * 1000 +
+        fullDayHours * 60 * 60 * 1000 +
         settings.graceMinutes * 60 * 1000
       : 0;
     const hasCompleteTimes = Boolean(timeInText) && Boolean(timeOutText);
-    const isLate = !hasCompleteTimes && Boolean(timeInText) && !timeOutText && Boolean(expectedMillis) && now >= expectedMillis;
+    const isOpenShift = !hasCompleteTimes && Boolean(timeInText) && !timeOutText;
+    const isNearingTimeout = isOpenShift
+      && Boolean(expectedMillis)
+      && now >= expectedMillis - TIMEOUT_SOON_MS
+      && now < expectedMillis
+      && data.lateTimeout !== true;
+    const isLate = isOpenShift && Boolean(expectedMillis) && now >= expectedMillis;
     const isFlagged = !hasCompleteTimes && (data.lateTimeout === true ||
       (data.needsReview === true && String(data.notes || '').toLowerCase().includes('time out')));
+
+    if (isNearingTimeout) {
+      specs.push(specFor({
+        type: 'attendance_timeout_soon',
+        title: 'Shift ending soon',
+        body: `${staffName}'s shift ends in about 15 minutes.`,
+        dedupeKey: `attendance_timeout_soon_admin_${uid}_${today}`,
+        source: 'attendance',
+        audience: 'admin',
+        data: {
+          ...shared,
+          expectedAt: expectedMillis,
+          target: 'staff_attendance',
+          route: 'staff_attendance',
+          ignoreKey: `attendance_timeout_soon_${uid}`,
+        },
+      }));
+    }
 
     if (!hasCompleteTimes && (isLate || isFlagged)) {
       const overdueText = expectedMillis
@@ -442,19 +483,19 @@ async function syncSystemNotifications({ eateryId }) {
     return cached.result;
   }
 
-  const query = (collectionName, clauses) => {
-    let ref = db.collection(collectionName);
+  const query = (ref, clauses) => {
     for (const [field, op, value] of clauses) {
       ref = ref.where(field, op, value);
     }
     return ref.get();
   };
 
+  const eateryRef = db.collection('eateries').doc(tenant);
   const [usersSnap, inventorySnap, ordersSnap, payablesSnap] = await Promise.all([
-    query('users', [['eateryId', '==', tenant]]),
-    query('inventory', [['eateryId', '==', tenant]]),
-    query('orders', [['eateryId', '==', tenant]]),
-    query('payables', [['eateryId', '==', tenant]]),
+    query(db.collection('users'), [['eateryId', '==', tenant]]),
+    query(eateryRef.collection('inventory'), []),
+    query(eateryRef.collection('orders'), []),
+    query(eateryRef.collection('payables'), []),
   ]);
 
   const specs = [];
@@ -602,6 +643,9 @@ function notificationVisibleTo(data, uid, role) {
   const dedupeKey = cleanText(data.dedupeKey, 160).toLowerCase();
   if (dedupeKey.startsWith('notification_history_active_')) return false;
 
+  const targets = normalizeStringList(data.targetUids);
+  if (targets.length) return Boolean(uid) && targets.includes(uid);
+
   const normalizedRole = String(role || '').trim().toLowerCase();
   const privileged = normalizedRole === 'admin' ||
     normalizedRole === 'manager' ||
@@ -609,8 +653,6 @@ function notificationVisibleTo(data, uid, role) {
   const type = cleanText(data.type, 80).toLowerCase();
   if (!privileged && type !== 'order_created') return false;
 
-  const targets = normalizeStringList(data.targetUids);
-  if (targets.length) return Boolean(uid) && targets.includes(uid);
   const roles = normalizeRoles({
     allowedRoles: data.allowedRoles,
     audience: data.audience,

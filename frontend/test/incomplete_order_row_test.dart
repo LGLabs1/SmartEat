@@ -62,8 +62,8 @@ void main() {
     }
 
     testWidgets('while completing', (tester) async {
-      await tester.pumpWidget(
-          _host(width: 360, textScale: 1.5, completing: true));
+      await tester
+          .pumpWidget(_host(width: 360, textScale: 1.5, completing: true));
       await tester.pump();
       expect(tester.takeException(), isNull);
     });
@@ -72,8 +72,8 @@ void main() {
   group('IncompleteOrderRow behaviour', () {
     testWidgets('Complete fires on tap (wide)', (tester) async {
       var taps = 0;
-      await tester.pumpWidget(_host(
-          width: 800, textScale: 1.0, onComplete: () => taps++));
+      await tester.pumpWidget(
+          _host(width: 800, textScale: 1.0, onComplete: () => taps++));
       await tester.pump();
       await tester.tap(find.text('Complete'));
       await tester.pump();
@@ -84,8 +84,8 @@ void main() {
       var taps = 0;
       // 360 < _wideLayoutMinWidth (242) is false, so 360 is actually "wide".
       // Use a width that truly forces the icon-only layout.
-      await tester.pumpWidget(_host(
-          width: 200, textScale: 1.0, onComplete: () => taps++));
+      await tester.pumpWidget(
+          _host(width: 200, textScale: 1.0, onComplete: () => taps++));
       await tester.pump();
 
       expect(find.byIcon(Icons.check_circle), findsOneWidget);

@@ -207,8 +207,7 @@ class SageBriefingPdfService {
     final periodText = briefing.periodLabel.isNotEmpty
         ? briefing.periodLabel
         : '${briefingPeriodShortLabel(briefing.period)} briefing';
-    final recommendation =
-        fields['Recommendations'] ?? briefing.recommendation;
+    final recommendation = fields['Recommendations'] ?? briefing.recommendation;
 
     final body = <pw.Widget>[
       pw.Center(
@@ -255,19 +254,17 @@ class SageBriefingPdfService {
                   children: [
                     pw.Expanded(
                       child: pw.Padding(
-                        padding:
-                            const pw.EdgeInsets.only(right: 6, bottom: 6),
+                        padding: const pw.EdgeInsets.only(right: 6, bottom: 6),
                         child: metricCell(
                             metrics[i].$1, metrics[i].$2, metrics[i].$3),
                       ),
                     ),
                     pw.Expanded(
                       child: pw.Padding(
-                        padding:
-                            const pw.EdgeInsets.only(left: 6, bottom: 6),
+                        padding: const pw.EdgeInsets.only(left: 6, bottom: 6),
                         child: i + 1 < metrics.length
-                            ? metricCell(metrics[i + 1].$1,
-                                metrics[i + 1].$2, metrics[i + 1].$3)
+                            ? metricCell(metrics[i + 1].$1, metrics[i + 1].$2,
+                                metrics[i + 1].$3)
                             : pw.SizedBox(),
                       ),
                     ),
@@ -276,14 +273,14 @@ class SageBriefingPdfService {
             ],
           ),
         if (fields['Yesterday Summary'] != null)
-          section('YESTERDAY', fields['Yesterday Summary']!,
-              PdfColors.blueGrey500),
+          section(
+              'YESTERDAY', fields['Yesterday Summary']!, PdfColors.blueGrey500),
         if (fields["Today's Forecast"] != null)
           section("TODAY'S FORECAST", fields["Today's Forecast"]!,
               PdfColors.teal600),
         if (fields['Inventory Alerts'] != null)
-          callout('INVENTORY ALERT', fields['Inventory Alerts']!,
-              PdfColors.red600),
+          callout(
+              'INVENTORY ALERT', fields['Inventory Alerts']!, PdfColors.red600),
         if (recommendation.isNotEmpty)
           callout('KEY RECOMMENDATION', recommendation, PdfColors.green700),
       ] else

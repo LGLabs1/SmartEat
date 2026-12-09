@@ -20,15 +20,23 @@ class RecordPurchaseScreen extends StatefulWidget {
 class _RecordLine {
   final PurchaseListItem item;
   bool included;
+  DateTime? expiryDate;
   final TextEditingController qtyController;
   final TextEditingController costController;
 
   _RecordLine(this.item, {required this.included})
       : qtyController = TextEditingController(text: _formatNum(item.qty)),
-        costController = TextEditingController(text: _formatNum(item.unitCost));
+        costController = TextEditingController(text: _formatNum(item.unitCost)),
+        expiryDate = (item.shelfLifeDays == null || item.shelfLifeDays! <= 0)
+            ? null
+            : _dateOnly(
+                DateTime.now().add(Duration(days: item.shelfLifeDays!)));
 
   static String _formatNum(double v) =>
       v % 1 == 0 ? v.toInt().toString() : v.toString();
+
+  static DateTime _dateOnly(DateTime value) =>
+      DateTime(value.year, value.month, value.day);
 
   double get qty => double.tryParse(qtyController.text.trim()) ?? 0;
   double get cost => double.tryParse(costController.text.trim()) ?? 0;
@@ -104,6 +112,7 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                 purchaseUnit: l.item.unit,
                 conversionFactor: 1.0,
                 unitCostPerBase: l.cost,
+                expiryDate: l.expiryDate,
               ))
           .toList(),
     );
@@ -258,6 +267,20 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
     );
   }
 
+  Future<void> _pickExpiry(_RecordLine line) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: line.expiryDate ?? now,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 10, 12, 31),
+      helpText: 'Batch expiry date',
+    );
+    if (picked == null || !mounted) return;
+    setState(() =>
+        line.expiryDate = DateTime(picked.year, picked.month, picked.day));
+  }
+
   Widget _lineTile(ThemeData theme, _RecordLine l) {
     final disabled = !l.included;
     return Container(
@@ -345,6 +368,48 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                     ),
                   ),
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.only(left: 40, right: 4),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.event_outlined,
+                  size: 16,
+                  color: disabled
+                      ? theme.colorScheme.onSurfaceVariant
+                      : (l.expiryDate == null
+                          ? theme.colorScheme.onSurfaceVariant
+                          : theme.colorScheme.primary),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    l.expiryDate == null
+                        ? 'No expiry date for this batch'
+                        : 'Expires ${DateFormat('MMM d, yyyy').format(l.expiryDate!)}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color:
+                          disabled ? theme.colorScheme.onSurfaceVariant : null,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: disabled ? null : () => _pickExpiry(l),
+                  child: Text(l.expiryDate == null ? 'Set date' : 'Change'),
+                ),
+                if (l.expiryDate != null)
+                  IconButton(
+                    tooltip: 'Clear expiry date',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: disabled
+                        ? null
+                        : () => setState(() => l.expiryDate = null),
+                    icon: const Icon(Icons.close, size: 16),
+                  ),
               ],
             ),
           ),

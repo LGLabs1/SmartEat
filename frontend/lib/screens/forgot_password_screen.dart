@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../services/password_reset_api.dart';
 import '../theme.dart';
+import '../utils/password_policy.dart';
 import '../widgets/app_logo.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
@@ -692,21 +693,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
             textInputAction: TextInputAction.next,
             cursorColor: AppTheme.sageAccent,
             style: const TextStyle(color: Colors.white, fontSize: 15),
-            validator: (value) {
-              if (value == null || value.isEmpty) {
-                return 'Please enter a new password';
-              }
-              if (value.length < 6) {
-                return 'Password must be at least 6 characters';
-              }
-              if (value.length > 128) {
-                return 'Password is too long';
-              }
-              return null;
-            },
+            validator: (value) => PasswordPolicy.validate(
+              value,
+              emptyMessage: 'Please enter a new password',
+            ),
             decoration: _inputDecoration(
               label: 'New password',
               icon: Icons.lock_outline_rounded,
+              helperText: PasswordPolicy.helperText,
               suffixIcon: IconButton(
                 icon: Icon(
                   _obscurePassword
@@ -823,6 +817,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   InputDecoration _inputDecoration({
     required String label,
     required IconData icon,
+    String? helperText,
     Widget? suffixIcon,
   }) {
     return InputDecoration(
@@ -837,6 +832,13 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       ),
       prefixIcon: Icon(icon, color: AppTheme.sageAccent, size: 20),
       suffixIcon: suffixIcon,
+      helperText: helperText,
+      helperMaxLines: 2,
+      helperStyle: TextStyle(
+        color: Colors.white.withValues(alpha: 0.58),
+        fontSize: 11,
+        height: 1.35,
+      ),
       filled: true,
       fillColor: Colors.white.withValues(alpha: 0.05),
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),

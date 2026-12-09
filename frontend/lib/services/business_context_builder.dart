@@ -71,8 +71,8 @@ class BusinessContextBuilder {
       final yesterdayEnd = todayStart.subtract(const Duration(milliseconds: 1));
       // Sage reports on the recent window only (about a quarter), which avoids
       // pulling a full year of orders on every context build.
-      final rangeStart = BusinessKpis.startOfDay(
-          now.subtract(const Duration(days: 90)));
+      final rangeStart =
+          BusinessKpis.startOfDay(now.subtract(const Duration(days: 90)));
       final rangeEnd = BusinessKpis.endOfDay(now);
 
       final results = await Future.wait([
@@ -135,7 +135,6 @@ class BusinessContextBuilder {
       final payables = _asList(results[24]);
       final itemPerformance = _asList(results[25]['data'] ?? results[25]);
       final inventoryItems = _asList(results[26]);
-      final damagedItems = _asList(results[27]);
       final stockMovements = _asList(results[28]);
       final salesForecast = _list(forecast['forecast'])
           .map((e) => Map<String, dynamic>.from(e))
@@ -149,8 +148,8 @@ class BusinessContextBuilder {
           BusinessKpis.summarizeOrders(orders, start: weekStart, end: rangeEnd);
       final monthKpi = BusinessKpis.summarizeOrders(orders,
           start: monthStart, end: monthEnd);
-      final quarterKpi =
-          BusinessKpis.summarizeOrders(orders, start: rangeStart, end: rangeEnd);
+      final quarterKpi = BusinessKpis.summarizeOrders(orders,
+          start: rangeStart, end: rangeEnd);
       final revenueGrowth = BusinessKpis.monthOverMonthRevenue(orders, now);
       final expenseGrowth = BusinessKpis.expenseGrowth(
         expenses,
@@ -205,7 +204,6 @@ class BusinessContextBuilder {
           monthKpi.netSales > 0 ? (netProfit / monthKpi.netSales) * 100 : 0.0;
       final inventoryKpi = BusinessKpis.inventoryKpi(
         inventoryItems: inventoryItems,
-        damagedItems: damagedItems,
         stockMovements: stockMovements,
         start: monthStart,
         end: monthEnd,

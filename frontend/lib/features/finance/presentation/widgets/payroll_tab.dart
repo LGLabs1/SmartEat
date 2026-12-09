@@ -52,7 +52,8 @@ class FinancePayrollTab extends StatelessWidget {
             stream: staffUsersStream(id),
             builder: (context, usersSnap) {
               if (usersSnap.connectionState == ConnectionState.waiting) {
-                return const SizedBox(height: 600, child: SkeletonPayroll());
+                return const SizedBox(
+                    height: 220, child: SkeletonPayroll(rowsOnly: true));
               }
               if (usersSnap.hasError) {
                 return EmptyState(
@@ -81,7 +82,7 @@ class FinancePayrollTab extends StatelessWidget {
                 builder: (context, profilesSnap) {
                   if (profilesSnap.connectionState == ConnectionState.waiting) {
                     return const SizedBox(
-                        height: 600, child: SkeletonPayroll());
+                        height: 220, child: SkeletonPayroll(rowsOnly: true));
                   }
 
                   final profileByUid = <String, Map<String, dynamic>>{};

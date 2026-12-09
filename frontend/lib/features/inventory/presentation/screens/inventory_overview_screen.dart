@@ -42,16 +42,13 @@ class InventoryOverviewScreen extends StatelessWidget {
     final outOfStock = lowStock.where((e) => e.isOutOfStock).length;
     final recent = movements.toList()
       ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-    double wasteCost = 0, consumptionCost = 0;
+    final waste = WasteReportUseCase().compute(movements);
+    double consumptionCost = 0;
     var hasSaleConsumption = false;
     for (final m in movements) {
-      final cost = m.totalCostImpact.abs();
       if (m.type == StockMovementType.saleConsumption) {
         hasSaleConsumption = true;
-        consumptionCost += cost;
-      } else if (m.type == StockMovementType.damaged ||
-          m.type == StockMovementType.writeOff) {
-        wasteCost += cost;
+        consumptionCost += m.totalCostImpact.abs();
       }
     }
 
@@ -110,7 +107,7 @@ class InventoryOverviewScreen extends StatelessWidget {
                 ),
                 _StatChip(
                   label: 'Waste',
-                  value: _formatCurrency(wasteCost),
+                  value: _formatCurrency(waste.cost),
                   icon: Icons.delete_sweep_outlined,
                   color: AppTheme.error,
                   onTap: onViewReports,

@@ -285,8 +285,7 @@ class SageMarkdown extends StatelessWidget {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
         decoration: BoxDecoration(
-          color: calloutBackground ??
-              highlightColor?.withValues(alpha: 0.07),
+          color: calloutBackground ?? highlightColor?.withValues(alpha: 0.07),
           borderRadius: BorderRadius.circular(8),
           border: border != null
               ? Border(

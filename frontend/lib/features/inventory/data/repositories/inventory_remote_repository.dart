@@ -294,8 +294,16 @@ class InventoryRemoteRepository implements InventoryRepository {
         notes: receipt.notes,
       ));
       final lots = await getFifoLots(it.itemId);
-      final nl =
-          FifoQueueService.addPurchase(lots, it.qtyBase, it.unitCostPerBase);
+      final expiryDate = it.expiryDate ??
+          ((item.shelfLifeDays == null || item.shelfLifeDays! <= 0)
+              ? null
+              : receipt.receivedAt.add(Duration(days: item.shelfLifeDays!)));
+      final nl = FifoQueueService.addPurchase(
+        lots,
+        it.qtyBase,
+        it.unitCostPerBase,
+        expiryDate: expiryDate,
+      );
       await saveFifoLots(it.itemId, nl);
     }
   }
@@ -396,6 +404,9 @@ class InventoryRemoteRepository implements InventoryRepository {
           .map((e) => FifoLot(
                 qtyRemainingBase: (e['qtyRemainingBase'] ?? 0).toDouble(),
                 unitCostPerBase: (e['unitCostPerBase'] ?? 0).toDouble(),
+                expiryDate: e['expiryDate'] == null
+                    ? null
+                    : DateTime.tryParse(e['expiryDate'].toString()),
               ))
           .toList();
     } catch (_) {
@@ -411,6 +422,8 @@ class InventoryRemoteRepository implements InventoryRepository {
         .map((e) => {
               'qtyRemainingBase': e.qtyRemainingBase,
               'unitCostPerBase': e.unitCostPerBase,
+              if (e.expiryDate != null)
+                'expiryDate': e.expiryDate!.toIso8601String(),
             })
         .toList();
     await prefs.setString(key, jsonEncode(arr));

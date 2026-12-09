@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../data/models/purchase_receipt.dart';
 
@@ -45,17 +45,31 @@ class _PurchaseDialogState extends State<PurchaseDialog> {
                 ),
                 TextFormField(
                   controller: _qtyController,
-                  decoration: const InputDecoration(labelText: 'Quantity (base)'),
+                  decoration:
+                      const InputDecoration(labelText: 'Quantity (base)'),
                   keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-                  validator: (v) => v == null || double.tryParse(v) == null || double.parse(v) <= 0 ? 'Valid qty' : null,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                  ],
+                  validator: (v) => v == null ||
+                          double.tryParse(v) == null ||
+                          double.parse(v) <= 0
+                      ? 'Valid qty'
+                      : null,
                 ),
                 TextFormField(
                   controller: _costController,
-                  decoration: const InputDecoration(labelText: 'Unit Cost per Base'),
+                  decoration:
+                      const InputDecoration(labelText: 'Unit Cost per Base'),
                   keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))],
-                  validator: (v) => v == null || double.tryParse(v) == null || double.parse(v) < 0 ? 'Valid cost' : null,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                  ],
+                  validator: (v) => v == null ||
+                          double.tryParse(v) == null ||
+                          double.parse(v) < 0
+                      ? 'Valid cost'
+                      : null,
                 ),
               ],
             ),
@@ -73,7 +87,9 @@ class _PurchaseDialogState extends State<PurchaseDialog> {
             final receipt = PurchaseReceipt(
               id: DateTime.now().millisecondsSinceEpoch.toString(),
               receiptNumber: _receiptNumberController.text,
-              supplierName: _supplierController.text.isEmpty ? null : _supplierController.text,
+              supplierName: _supplierController.text.isEmpty
+                  ? null
+                  : _supplierController.text,
               receivedBy: 'admin',
               items: [
                 PurchaseReceiptItem(

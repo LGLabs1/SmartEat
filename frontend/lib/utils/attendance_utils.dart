@@ -8,8 +8,6 @@ library;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import 'staff_utils.dart';
-
 const String attendanceInProgress = 'in_progress';
 const String attendancePresent = 'present';
 const String attendanceHalfDay = 'halfday';
@@ -107,66 +105,45 @@ bool attendanceHasShiftTimes(Map<String, dynamic> record) {
   return record['timeIn'] != null;
 }
 
-/// Full/half day unit from a worked duration.
+/// Whether a worked duration meets the required full-time hours.
 ///
-/// Below the half-day threshold the shift counts as zero units so payroll is
-/// not inflated by very short visits. Admins can always override the unit.
+/// Attendance is full-day only. Shifts below the threshold earn zero units and
+/// are flagged for admin review instead of receiving half-day credit.
 double computeAttendanceWorkUnit({
   required Duration duration,
   required double fullDayHours,
-  required double halfDayHours,
 }) {
   final full = fullDayHours > 0 ? fullDayHours : 8.0;
-  var half = halfDayHours > 0 ? halfDayHours : full / 2;
-  if (half > full) half = full;
-
   final hours = duration.inSeconds / 3600.0;
-  if (hours >= full) return 1.0;
-  if (hours >= half) return 0.5;
-  return 0.0;
+  return hours >= full ? 1.0 : 0.0;
 }
 
 double attendancePayrollWorkUnit(Map<String, dynamic> record) {
   final rawUnit = record['workUnit'];
   if (rawUnit is num) {
-    final unit = rawUnit.toDouble();
-    if (unit >= 1.0) return 1.0;
-    if (unit > 0) return 0.5;
-    return 0.0;
+    return rawUnit.toDouble() >= 1.0 ? 1.0 : 0.0;
   }
 
   final status = attendanceRecordStatus(record);
-  if (status == attendancePresent) return 1.0;
-  if (status == attendanceHalfDay) return 0.5;
-  return 0.0;
+  return status == attendancePresent ? 1.0 : 0.0;
 }
 
 double attendanceGrossPay({
   required Iterable<Map<String, dynamic>> records,
   required Map<String, double> dailyRateByUid,
-  required Map<String, double> halfDayRateByUid,
 }) {
   var total = 0.0;
   for (final record in records) {
     final uid = (record['uid'] ?? '').toString().trim();
     if (uid.isEmpty) continue;
-    final unit = attendancePayrollWorkUnit(record);
-    if (unit <= 0) continue;
-    final dailyRate = dailyRateByUid[uid] ?? 0.0;
-    final halfDayRate = halfDayRateByUid[uid] ?? 0.0;
-    total += unit >= 1.0
-        ? dailyRate
-        : effectiveHalfDayRate(
-            dailyRate: dailyRate,
-            halfDayRate: halfDayRate,
-          );
+    if (attendancePayrollWorkUnit(record) < 1.0) continue;
+    total += dailyRateByUid[uid] ?? 0.0;
   }
   return total;
 }
 
 String attendanceStatusForUnit(double workUnit) {
   if (workUnit >= 1.0) return attendancePresent;
-  if (workUnit > 0) return attendanceHalfDay;
   return attendanceShort;
 }
 
@@ -240,9 +217,9 @@ String attendanceStatusLabel(String status) {
     case attendancePresent:
       return 'Full day';
     case attendanceHalfDay:
-      return 'Half day';
+      return 'Half day (legacy)';
     case attendanceShort:
-      return 'Under half day';
+      return 'Needs review';
     case attendanceIncomplete:
       return 'Needs review';
     case attendanceAbsent:
@@ -366,6 +343,8 @@ String attendanceLegacySummary(Map<String, dynamic> record) {
 }
 
 /// Whether an attendance status should be treated as paid work.
+///
+/// Legacy half-day records are displayed for history but no longer earn pay.
 bool attendanceStatusCountsAsWork(String status) {
-  return status == attendancePresent || status == attendanceHalfDay;
+  return status == attendancePresent;
 }
