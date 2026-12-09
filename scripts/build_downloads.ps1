@@ -9,6 +9,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol =
+    [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $frontend = Join-Path $repoRoot 'frontend'
 # Keep installers out of the Firebase Hosting public folder: Spark-plan
@@ -309,9 +311,60 @@ function Publish-GitHubRelease {
 
         Write-Host "Uploading $($asset.Name)..."
         $upload = "https://uploads.github.com/repos/$Slug/releases/$($release.id)/assets?name=$($asset.Name)"
-        Invoke-RestMethod -Uri $upload -Method Post -Headers $headers `
-            -ContentType $asset.Type -InFile (Join-Path $downloads $asset.Source) `
-            -TimeoutSec 900 | Out-Null
+        $sourcePath = Join-Path $downloads $asset.Source
+        $sourceSize = (Get-Item -LiteralPath $sourcePath).Length
+        $uploaded = $false
+        for ($attempt = 1; $attempt -le 3 -and -not $uploaded; $attempt++) {
+            try {
+                Invoke-RestMethod -Uri $upload -Method Post -Headers $headers `
+                    -ContentType $asset.Type -InFile $sourcePath `
+                    -TimeoutSec 900 | Out-Null
+                $uploaded = $true
+            }
+            catch {
+                Write-Warning "Upload attempt $attempt for $($asset.Name) failed: $($_.Exception.Message)"
+                try {
+                    $current = Invoke-RestMethod -Uri "$api/releases/$($release.id)" `
+                        -Headers $headers -TimeoutSec 30
+                    $uploadedAsset = $current.assets |
+                        Where-Object {
+                            $_.name -eq $asset.Name -and
+                            $_.state -eq 'uploaded' -and
+                            $_.size -eq $sourceSize
+                        } |
+                        Select-Object -First 1
+                    if ($uploadedAsset) {
+                        Write-Host "Verified $($asset.Name) was uploaded."
+                        $uploaded = $true
+                        continue
+                    }
+                }
+                catch {
+                    Write-Warning "Could not verify release assets: $($_.Exception.Message)"
+                }
+
+                if ($attempt -lt 3) {
+                    Start-Sleep -Seconds (5 * $attempt)
+                    try {
+                        $current = Invoke-RestMethod -Uri "$api/releases/$($release.id)" `
+                            -Headers $headers -TimeoutSec 30
+                        $partial = $current.assets |
+                            Where-Object { $_.name -eq $asset.Name } |
+                            Select-Object -First 1
+                        if ($partial) {
+                            Invoke-RestMethod -Uri "$api/releases/assets/$($partial.id)" `
+                                -Method Delete -Headers $headers -TimeoutSec 30 | Out-Null
+                        }
+                    }
+                    catch {
+                        Write-Warning "Could not remove incomplete asset $($asset.Name): $($_.Exception.Message)"
+                    }
+                }
+            }
+        }
+        if (-not $uploaded) {
+            throw "Failed to upload $($asset.Name) after 3 attempts."
+        }
     }
 
     Test-DownloadUrls
