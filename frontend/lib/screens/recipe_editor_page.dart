@@ -610,17 +610,7 @@ class _IngredientRow extends StatelessWidget {
   final ValueChanged<String> onUnitChanged;
   final VoidCallback onRemove;
 
-  static const _units = [
-    'g',
-    'kg',
-    'ml',
-    'L',
-    'pcs',
-    'pack',
-    'box',
-    'bottle',
-    'can',
-  ];
+  static final List<String> _units = UnitConversion.catalogCodes;
 
   @override
   Widget build(BuildContext context) {
@@ -642,6 +632,10 @@ class _IngredientRow extends StatelessWidget {
         inventoryUnit.isNotEmpty &&
         !UnitConversion.isCompatible(unit, inventoryUnit);
     final units = <String>{..._units, if (unit.isNotEmpty) unit}.toList();
+    final conversionText = !mismatch
+        ? UnitConversion.describeConversion(qty, unit, inventoryUnit)
+        : null;
+    final staticHint = UnitConversion.conversionHint(unit);
 
     final qtyField = TextFormField(
       key: ValueKey(
@@ -783,6 +777,39 @@ class _IngredientRow extends StatelessWidget {
               );
             },
           ),
+          if (!mismatch && conversionText != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(Icons.swap_horiz,
+                    size: 14, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '$conversionText (inventory)',
+                    style:
+                        TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (!mismatch && staticHint != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(Icons.info_outline,
+                    size: 14, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    staticHint,
+                    style:
+                        TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (mismatch) ...[
             const SizedBox(height: 8),
             Text(
@@ -993,17 +1020,7 @@ class _CreateInventoryItemDialogState
   final _stockController = TextEditingController(text: '0');
   final _notesController = TextEditingController();
 
-  final List<String> _units = const [
-    'kg',
-    'g',
-    'L',
-    'ml',
-    'pcs',
-    'pack',
-    'box',
-    'bottle',
-    'can',
-  ];
+  List<String> get _units => UnitConversion.catalogCodes;
 
   @override
   void dispose() {
@@ -1056,8 +1073,23 @@ class _CreateInventoryItemDialogState
                   items: _units
                       .map((u) => DropdownMenuItem(value: u, child: Text(u)))
                       .toList(),
-                  onChanged: (v) => _unitController.text = v ?? 'pcs',
+                  onChanged: (v) =>
+                      setState(() => _unitController.text = v ?? 'pcs'),
                 ),
+                if (UnitConversion.conversionHint(_unitController.text) != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        UnitConversion.conversionHint(_unitController.text)!,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
                 const SizedBox(height: 10),
                 TextFormField(
                   controller: _unitCostController,

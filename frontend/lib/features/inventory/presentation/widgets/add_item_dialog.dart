@@ -4,6 +4,7 @@ import '../../../../../services/api_service.dart';
 import '../../../../../models/inventory_item.dart';
 import '../../../../../theme.dart';
 import '../../data/models/stock_adjustment.dart';
+import '../../domain/services/unit_conversion.dart';
 import 'adjustment_dialog.dart';
 
 class AddItemDialog extends StatefulWidget {
@@ -40,12 +41,15 @@ class _AddItemDialogState extends State<AddItemDialog> {
   final _safetyStockController = TextEditingController();
   final _shelfLifeController = TextEditingController();
   final _unitController = TextEditingController();
+  final _purchaseUnitController = TextEditingController();
+  final _conversionFactorController = TextEditingController(text: '1');
   final _unitCostController = TextEditingController();
   final _notesController = TextEditingController();
   bool _isLoading = false;
 
   String? _selectedCategory;
   String? _selectedUnit;
+  String? _selectedPurchaseUnit;
 
   final List<String> _categories = const [
     'Vegetables',
@@ -61,17 +65,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
     'Fruits',
   ];
 
-  final List<String> _units = const [
-    'pcs',
-    'kg',
-    'g',
-    'L',
-    'mL',
-    'pack',
-    'bottle',
-    'box',
-    'can',
-  ];
+  List<String> get _units => UnitConversion.catalogCodes;
 
   bool get isEdit => widget.initialItem != null;
 
@@ -89,6 +83,29 @@ class _AddItemDialogState extends State<AddItemDialog> {
     return values.toList()..sort();
   }
 
+  List<String> get _purchaseUnitOptions {
+    final values = <String>{'', ..._units};
+    final initial = widget.initialItem?.purchaseUnit;
+    if (initial != null && initial.isNotEmpty) values.add(initial);
+    return values.toList()..sort();
+  }
+
+  String? get _baseUnitHint =>
+      UnitConversion.conversionHint(_unitController.text);
+
+  String? get _purchaseHint {
+    final purchaseUnit = _purchaseUnitController.text.trim();
+    final baseUnit = _unitController.text.trim();
+    final factor = double.tryParse(_conversionFactorController.text.trim());
+    if (purchaseUnit.isEmpty ||
+        baseUnit.isEmpty ||
+        factor == null ||
+        factor <= 0) {
+      return null;
+    }
+    return '1 $purchaseUnit = ${UnitConversion.formatNumber(factor)} $baseUnit';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -98,10 +115,17 @@ class _AddItemDialogState extends State<AddItemDialog> {
       _selectedCategory = initialCategory;
       _categoryController.text = initialCategory;
     }
-    _selectedUnit = (item?.unit ?? _units.first).trim().isNotEmpty
-        ? (item?.unit ?? _units.first).trim()
-        : _units.first;
+    final defaultUnit = _units.contains('pcs') ? 'pcs' : _units.first;
+    _selectedUnit = (item?.unit ?? defaultUnit).trim().isNotEmpty
+        ? (item?.unit ?? defaultUnit).trim()
+        : defaultUnit;
     _unitController.text = _selectedUnit!;
+    final initialPurchaseUnit = (item?.purchaseUnit ?? '').trim();
+    _selectedPurchaseUnit = initialPurchaseUnit;
+    _purchaseUnitController.text = initialPurchaseUnit;
+    _conversionFactorController.text = UnitConversion.formatNumber(
+      UnitConversion.normalizeFactor(item?.conversionFactor),
+    );
     _currentStockController.text = '0';
     _minStockController.text = '0';
     _maxStockController.text = '0';
@@ -132,6 +156,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
     _safetyStockController.dispose();
     _shelfLifeController.dispose();
     _unitController.dispose();
+    _purchaseUnitController.dispose();
+    _conversionFactorController.dispose();
     _unitCostController.dispose();
     _notesController.dispose();
     super.dispose();
@@ -164,6 +190,13 @@ class _AddItemDialogState extends State<AddItemDialog> {
         extra['shelfLifeDays'] = null;
       }
 
+      final purchaseUnit = _purchaseUnitController.text.trim();
+      final conversionFactor = purchaseUnit.isEmpty
+          ? 1.0
+          : (double.tryParse(_conversionFactorController.text.trim()) ?? 1.0);
+      extra['purchaseUnit'] = purchaseUnit;
+      extra['conversionFactor'] = conversionFactor;
+
       final name = _nameController.text.trim();
       final category = _categoryController.text.trim().isEmpty
           ? (_selectedCategory ?? 'Other')
@@ -179,14 +212,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
         extra['unit'] = unit;
         extra['description'] = _descriptionController.text.trim();
         extra['notes'] = _notesController.text.trim();
-        if (widget.initialItem?.purchaseUnit != null) {
-          extra['purchaseUnit'] = widget.initialItem!.purchaseUnit;
-        }
         if (widget.initialItem?.saleUnit != null) {
           extra['saleUnit'] = widget.initialItem!.saleUnit;
-        }
-        if (widget.initialItem?.conversionFactor != null) {
-          extra['conversionFactor'] = widget.initialItem!.conversionFactor;
         }
         response = await ApiService.updateInventoryItem(
           widget.initialItem!.id,
@@ -462,24 +489,44 @@ class _AddItemDialogState extends State<AddItemDialog> {
                               children: [
                                 SizedBox(
                                   width: half,
-                                  child: DropdownButtonFormField<String>(
-                                    value: _selectedUnit,
-                                    decoration: _dec('Unit of Measure *'),
-                                    isExpanded: true,
-                                    items: _unitOptions
-                                        .map((unit) => DropdownMenuItem(
-                                            value: unit, child: Text(unit)))
-                                        .toList(),
-                                    onChanged: (value) {
-                                      setState(() {
-                                        _selectedUnit = value;
-                                        _unitController.text = value ?? '';
-                                      });
-                                    },
-                                    validator: (value) =>
-                                        value == null || value.isEmpty
-                                            ? 'Unit is required'
-                                            : null,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      DropdownButtonFormField<String>(
+                                        value: _selectedUnit,
+                                        decoration: _dec('Unit of Measure *'),
+                                        isExpanded: true,
+                                        items: _unitOptions
+                                            .map((unit) => DropdownMenuItem(
+                                                value: unit, child: Text(unit)))
+                                            .toList(),
+                                        onChanged: (value) {
+                                          setState(() {
+                                            _selectedUnit = value;
+                                            _unitController.text = value ?? '';
+                                          });
+                                        },
+                                        validator: (value) =>
+                                            value == null || value.isEmpty
+                                                ? 'Unit is required'
+                                                : null,
+                                      ),
+                                      if (_baseUnitHint != null)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 6),
+                                          child: Text(
+                                            _baseUnitHint!,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
                                 SizedBox(
@@ -516,6 +563,93 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                       final d = double.tryParse(value);
                                       if (d == null || d < 0)
                                         return 'Enter valid stock';
+                                      return null;
+                                    },
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: half,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      DropdownButtonFormField<String>(
+                                        value: _selectedPurchaseUnit ?? '',
+                                        decoration: _dec(
+                                          'Purchase Unit',
+                                          helper:
+                                              'How you buy this item (optional)',
+                                        ),
+                                        isExpanded: true,
+                                        items: _purchaseUnitOptions
+                                            .map((unit) => DropdownMenuItem(
+                                                value: unit,
+                                                child: Text(unit.isEmpty
+                                                    ? 'None (use base unit)'
+                                                    : unit)))
+                                            .toList(),
+                                        onChanged: (value) {
+                                          setState(() {
+                                            _selectedPurchaseUnit = value ?? '';
+                                            _purchaseUnitController.text =
+                                                value ?? '';
+                                            final factor = double.tryParse(
+                                                    _conversionFactorController
+                                                        .text
+                                                        .trim()) ??
+                                                0;
+                                            if ((value ?? '').isNotEmpty &&
+                                                factor <= 0) {
+                                              _conversionFactorController.text =
+                                                  '1';
+                                            }
+                                          });
+                                        },
+                                      ),
+                                      if (_purchaseHint != null)
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(top: 6),
+                                          child: Text(
+                                            _purchaseHint!,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                SizedBox(
+                                  width: half,
+                                  child: TextFormField(
+                                    controller: _conversionFactorController,
+                                    enabled: (_selectedPurchaseUnit ?? '')
+                                        .isNotEmpty,
+                                    decoration: _dec(
+                                      'Conversion Factor',
+                                      helper: 'Base units per purchase unit',
+                                    ),
+                                    onChanged: (_) => setState(() {}),
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true),
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.allow(
+                                          RegExp(r'^\d*\.?\d*'))
+                                    ],
+                                    validator: (value) {
+                                      final purchaseUnit =
+                                          _purchaseUnitController.text.trim();
+                                      if (purchaseUnit.isEmpty) return null;
+                                      final parsed =
+                                          double.tryParse(value?.trim() ?? '');
+                                      if (parsed == null || parsed <= 0) {
+                                        return 'Enter a factor greater than 0';
+                                      }
                                       return null;
                                     },
                                   ),

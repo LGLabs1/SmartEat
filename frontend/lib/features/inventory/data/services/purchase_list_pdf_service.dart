@@ -120,7 +120,7 @@ class PurchaseListPdfService {
             ),
             pw.SizedBox(width: 8),
             pw.Text(
-              '$qty ${e.unit}',
+              '$qty ${e.effectivePurchaseUnit}',
               style: pw.TextStyle(font: regular, fontSize: 12),
             ),
           ],

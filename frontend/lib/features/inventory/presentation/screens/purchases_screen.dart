@@ -417,7 +417,7 @@ class _ReceiptCard extends StatelessWidget {
                             Expanded(
                               flex: 2,
                               child: Text(
-                                '${qty(item.qtyBase)} ${item.purchaseUnit ?? ''}'
+                                '${qty(item.effectiveQtyPurchased)} ${item.purchaseUnit ?? ''}'
                                     .trim(),
                                 textAlign: TextAlign.center,
                                 style: TextStyle(

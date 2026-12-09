@@ -16,6 +16,10 @@ exports.createInventoryItem = async (req, res) => {
       category,
       currentStock,
       unit,
+      baseUnit,
+      purchaseUnit,
+      saleUnit,
+      conversionFactor,
       minStock,
       unitCost,
       supplier,
@@ -31,6 +35,12 @@ exports.createInventoryItem = async (req, res) => {
       category,
       currentStock: Number(currentStock),
       unit,
+      ...(baseUnit !== undefined ? { baseUnit } : {}),
+      ...(purchaseUnit !== undefined ? { purchaseUnit } : {}),
+      ...(saleUnit !== undefined ? { saleUnit } : {}),
+      ...(conversionFactor !== undefined
+        ? { conversionFactor: Number(conversionFactor) }
+        : {}),
       minStock: Number(minStock),
       unitCost: Number(unitCost),
       supplier: supplier || '',

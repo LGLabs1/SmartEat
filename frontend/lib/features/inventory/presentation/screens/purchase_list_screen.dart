@@ -53,7 +53,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
             FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))
           ],
           decoration: InputDecoration(
-            labelText: 'Quantity (${entry.unit})',
+            labelText: 'Quantity (${entry.effectivePurchaseUnit})',
             border: const OutlineInputBorder(),
           ),
         ),
@@ -108,7 +108,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
       ReceiptPrinterService.documentDivider,
       ...list.map(
         (entry) => '[${entry.checked ? "X" : " "}] ${entry.name} '
-            '${_qty(entry.qty)} ${entry.unit} x ${_formatCurrency(entry.unitCost)} '
+            '${_qty(entry.qty)} ${entry.effectivePurchaseUnit} x ${_formatCurrency(entry.unitCost)} '
             '= ${_formatCurrency(entry.lineCost)}',
       ),
       ReceiptPrinterService.documentDivider,
@@ -402,7 +402,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
                   ),
                 ),
                 Text(
-                  '${_formatCurrency(entry.unitCost)} / ${entry.unit}',
+                  '${_formatCurrency(entry.unitCost)} / ${entry.effectivePurchaseUnit}',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),

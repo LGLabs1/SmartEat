@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import '../../data/models/purchase_list_item.dart';
 import '../../data/models/purchase_receipt.dart';
+import '../../domain/services/unit_conversion.dart';
 
 /// Full-screen review step for turning the Purchase List into a recorded
 /// purchase receipt. The user confirms which planned items were actually
@@ -41,6 +42,12 @@ class _RecordLine {
   double get qty => double.tryParse(qtyController.text.trim()) ?? 0;
   double get cost => double.tryParse(costController.text.trim()) ?? 0;
   double get lineCost => qty * cost;
+
+  String get purchaseUnit => item.effectivePurchaseUnit;
+  double get conversionFactor => item.effectiveConversionFactor;
+  double get qtyBase => qty * conversionFactor;
+  double get unitCostPerBase =>
+      conversionFactor > 0 ? cost / conversionFactor : cost;
 
   void dispose() {
     qtyController.dispose();
@@ -107,11 +114,11 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
       items: _selected
           .map((l) => PurchaseReceiptItem(
                 itemId: l.item.itemId,
-                qtyBase: l.qty,
+                qtyBase: l.qtyBase,
                 qtyPurchased: l.qty,
-                purchaseUnit: l.item.unit,
-                conversionFactor: 1.0,
-                unitCostPerBase: l.cost,
+                purchaseUnit: l.purchaseUnit,
+                conversionFactor: l.conversionFactor,
+                unitCostPerBase: l.unitCostPerBase,
                 expiryDate: l.expiryDate,
               ))
           .toList(),
@@ -338,7 +345,7 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
                       isDense: true,
-                      labelText: 'Qty (${l.item.unit})',
+                      labelText: 'Qty (${l.purchaseUnit})',
                       border: const OutlineInputBorder(),
                       contentPadding: const EdgeInsets.symmetric(
                           horizontal: 8, vertical: 8),
@@ -359,18 +366,45 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                       FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
                     ],
                     onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       isDense: true,
-                      labelText: 'Unit cost (₱)',
-                      border: OutlineInputBorder(),
-                      contentPadding:
-                          EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                      labelText: 'Unit cost / ${l.purchaseUnit} (₱)',
+                      border: const OutlineInputBorder(),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
                     ),
                   ),
                 ),
               ],
             ),
           ),
+          if (l.conversionFactor != 1) ...[
+            const SizedBox(height: 4),
+            Padding(
+              padding: const EdgeInsets.only(left: 40, right: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.swap_horiz,
+                    size: 14,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${UnitConversion.formatNumber(l.qty)} ${l.purchaseUnit} '
+                      '= ${UnitConversion.formatNumber(l.qtyBase)} ${l.item.unit}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: disabled
+                            ? theme.colorScheme.onSurfaceVariant
+                            : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 4),
           Padding(
             padding: const EdgeInsets.only(left: 40, right: 4),

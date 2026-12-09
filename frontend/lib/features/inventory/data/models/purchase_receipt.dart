@@ -19,6 +19,10 @@ class PurchaseReceiptItem {
     this.expiryDate,
   });
 
+  /// Legacy receipts stored only [qtyBase]; fall back to it when the
+  /// purchased quantity was not captured.
+  double get effectiveQtyPurchased => qtyPurchased > 0 ? qtyPurchased : qtyBase;
+
   factory PurchaseReceiptItem.fromJson(Map<String, dynamic> json) {
     return PurchaseReceiptItem(
       itemId: json['itemId'] ?? '',

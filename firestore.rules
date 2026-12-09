@@ -163,7 +163,16 @@ service cloud.firestore {
         && (!('minStock' in data) || isValidAmount(data.minStock))
         && (!('reorderPoint' in data) || isValidAmount(data.reorderPoint))
         && (!('unitCost' in data) || isValidAmount(data.unitCost))
-        && (!('sellingPrice' in data) || isValidAmount(data.sellingPrice));
+        && (!('sellingPrice' in data) || isValidAmount(data.sellingPrice))
+        && (!('baseUnit' in data)
+          || data.baseUnit == null || data.baseUnit is string)
+        && (!('purchaseUnit' in data)
+          || data.purchaseUnit == null || data.purchaseUnit is string)
+        && (!('saleUnit' in data)
+          || data.saleUnit == null || data.saleUnit is string)
+        && (!('conversionFactor' in data)
+          || data.conversionFactor == null
+          || (data.conversionFactor is number && data.conversionFactor >= 0));
     }
 
     function isEateryJoinMetadata(data) {

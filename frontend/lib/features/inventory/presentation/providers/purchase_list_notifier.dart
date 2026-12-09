@@ -44,14 +44,19 @@ class PurchaseListNotifier extends ChangeNotifier {
 
   void addItem(InventoryItem item, {double? qty}) {
     if (_list.any((e) => e.itemId == item.id)) return;
-    final suggested = qty ?? (item.maxStock - item.currentStock);
+    final factor = item.conversionFactor > 0 ? item.conversionFactor : 1.0;
+    final suggestedBase = qty ?? (item.maxStock - item.currentStock);
+    final suggested = suggestedBase / factor;
+    final baseCost =
+        item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost;
     _list.add(PurchaseListItem(
       itemId: item.id,
       name: item.name,
       unit: item.unit,
+      purchaseUnit: (item.purchaseUnit ?? '').trim(),
+      conversionFactor: factor,
       qty: suggested > 0 ? suggested : 1,
-      unitCost:
-          item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+      unitCost: baseCost * factor,
       shelfLifeDays: item.shelfLifeDays,
     ));
     _save();
@@ -122,14 +127,19 @@ class PurchaseListNotifier extends ChangeNotifier {
     _list = [];
     for (final item in items.where((e) => e.isActive)) {
       if (_isCritical(item)) {
-        final suggested = item.maxStock - item.currentStock;
+        final factor = item.conversionFactor > 0 ? item.conversionFactor : 1.0;
+        final suggestedBase = item.maxStock - item.currentStock;
+        final suggested = suggestedBase / factor;
+        final baseCost =
+            item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost;
         _list.add(PurchaseListItem(
           itemId: item.id,
           name: item.name,
           unit: item.unit,
+          purchaseUnit: (item.purchaseUnit ?? '').trim(),
+          conversionFactor: factor,
           qty: suggested > 0 ? suggested : 1,
-          unitCost:
-              item.lastPurchaseCost > 0 ? item.lastPurchaseCost : item.unitCost,
+          unitCost: baseCost * factor,
           shelfLifeDays: item.shelfLifeDays,
         ));
       }
