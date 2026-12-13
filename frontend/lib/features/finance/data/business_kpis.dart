@@ -154,6 +154,9 @@ class BusinessKpis {
     'utilities',
     'rent',
     'salaries',
+    'salary',
+    'wages',
+    'payroll',
     'equipment',
     'maintenance',
     'marketing',
@@ -309,6 +312,7 @@ class BusinessKpis {
 
   static bool isOperatingExpense(Map<String, dynamic> expense) {
     if (FinanceMetrics.isPayablePayment(expense)) return true;
+    if (FinanceMetrics.isPayrollPayout(expense)) return true;
     final source = FinanceMetrics.source(expense);
     if (source == FinanceMetrics.inventorySource) return false;
     final category =

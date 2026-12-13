@@ -3,9 +3,11 @@ import 'package:flutter/material.dart';
 import '../../../../theme.dart';
 import '../../../../widgets/dashboard/empty_state.dart';
 import '../../../../widgets/dashboard/section_card.dart';
+import '../../../../widgets/period/period_navigator.dart';
 import '../../data/business_kpis.dart';
 import '../../data/finance_format.dart';
 import '../../data/finance_metrics.dart';
+import '../../data/report_period.dart';
 import 'cashflow_trend_chart.dart';
 import 'finance_category_bar.dart';
 import 'finance_category_pie_chart.dart';
@@ -24,6 +26,8 @@ class FinanceOverviewTab extends StatelessWidget {
     this.inventoryItems = const [],
     this.damagedItems = const [],
     this.salesForecast = const [],
+    required this.selection,
+    required this.onSelectionChanged,
     required this.isAdmin,
     required this.fmt,
     required this.onOpenExpenses,
@@ -43,6 +47,8 @@ class FinanceOverviewTab extends StatelessWidget {
   final List<Map<String, dynamic>> inventoryItems;
   final List<Map<String, dynamic>> damagedItems;
   final List<Map<String, dynamic>> salesForecast;
+  final ReportPeriodSelection selection;
+  final ValueChanged<ReportPeriodSelection> onSelectionChanged;
   final bool isAdmin;
   final FinanceFormat fmt;
   final VoidCallback onOpenExpenses;
@@ -56,11 +62,12 @@ class FinanceOverviewTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final now = DateTime.now();
-    final monthStart = BusinessKpis.startOfMonth(now);
-    final monthEnd = DateTime(now.year, now.month + 1, 0, 23, 59, 59, 999);
-    final prevStart = DateTime(now.year, now.month - 1, 1);
-    final prevEnd =
-        DateTime(prevStart.year, prevStart.month + 1, 0, 23, 59, 59, 999);
+    final range = selection.range(now: now);
+    final monthStart = range.start;
+    final monthEnd = range.end;
+    final previousRange = ReportPeriod.previousMonthRange(selection.anchorMonth);
+    final prevStart = previousRange.start;
+    final prevEnd = previousRange.end;
     final monthSales =
         BusinessKpis.summarizeOrders(orders, start: monthStart, end: monthEnd);
     final prevSales =
@@ -75,12 +82,18 @@ class FinanceOverviewTab extends StatelessWidget {
     final expenseGrowth = prevOperating > 0
         ? ((operating - prevOperating) / prevOperating) * 100
         : null;
-    final menuRows = BusinessKpis.menuProfitRows(itemPerformance);
+    final periodPerformance = itemPerformance.where((item) {
+      final d = FinanceFormat.asDate(item['date']) ??
+          FinanceFormat.asDate(item['lastSoldAt']) ??
+          FinanceFormat.asDate(item['soldAt']);
+      return d == null || ReportPeriod.contains(range, d);
+    }).toList(growable: false);
+    final menuRows = BusinessKpis.menuProfitRows(periodPerformance);
     final performanceRows =
         menuRows.where((r) => r.revenue > 0 || r.quantity > 0).toList();
     final cogs = BusinessKpis.resolveCogs(
         stockMovements: stockMovements,
-        itemPerformance: itemPerformance,
+        itemPerformance: periodPerformance,
         start: monthStart,
         end: monthEnd);
     final grossProfit = monthSales.revenue - cogs.amount;
@@ -93,14 +106,17 @@ class FinanceOverviewTab extends StatelessWidget {
         monthSales.revenue > 0 ? (netProfit / monthSales.revenue) * 100 : 0.0;
     final expensePct =
         monthSales.revenue > 0 ? (operating / monthSales.revenue) * 100 : 0.0;
-    final payableKpi = BusinessKpis.payablesKpi(payables, now: now);
+    final asOfNow = now.isBefore(monthEnd) ? now : monthEnd;
+    final payableKpi = BusinessKpis.payablesKpi(payables, asOf: asOfNow);
     final inventoryKpi = BusinessKpis.inventoryKpi(
         inventoryItems: inventoryItems,
         stockMovements: stockMovements,
         start: monthStart,
-        end: monthEnd);
+        end: monthEnd,
+        asOf: monthEnd);
     final forecast = BusinessKpis.forecastKpi(
         salesForecast: salesForecast,
+        anchorMonth: selection.anchorMonth,
         menuProfitRowsData: menuRows
             .map(
                 (r) => {'revenue': r.revenue, 'estimatedCogs': r.estimatedCogs})
@@ -110,16 +126,14 @@ class FinanceOverviewTab extends StatelessWidget {
         ? ((netProfit - prevProfit) / prevProfit.abs()) * 100
         : null;
     final dueBills = FinanceMetrics.dueAndOverduePayables(payables, days: 30);
-    final trend = FinanceMetrics.dailyTrend(expenses, days: 14);
+    final trend = FinanceMetrics.dailyTrend(expenses, days: 14, now: asOfNow);
     final trendPoints = [
       for (final e in trend)
         CashflowPoint(label: '${e.key.day}', value: e.value)
     ];
     final categoryData = FinanceMetrics.expensesByCategory(expenses.where((e) {
       final d = FinanceMetrics.expenseDate(e);
-      return d != null &&
-          !d.isBefore(monthStart) &&
-          d.isBefore(monthEnd.add(const Duration(milliseconds: 1)));
+      return d != null && ReportPeriod.contains(range, d);
     }).toList());
     final recent = [...expenses]..sort((a, b) {
         final ad = FinanceMetrics.expenseDate(a);
@@ -140,23 +154,33 @@ class FinanceOverviewTab extends StatelessWidget {
         .where((r) => r.hasCosting && r.revenue > 0 && r.marginPercent < 25)
         .toList()
       ..sort((a, b) => a.marginPercent.compareTo(b.marginPercent));
-    final menuCosting = _menuCostingForCurrentMonth(now);
+    final menuCosting = _menuCostingSummary(menuRows, range);
 
     return RefreshIndicator(
       onRefresh: () async {},
       child: ListView(
         padding: const EdgeInsets.all(AppTheme.pagePadding),
         children: [
+          Align(
+            alignment: Alignment.centerRight,
+            child: PeriodNavigator(
+              selection: selection,
+              onChanged: onSelectionChanged,
+              now: now,
+            ),
+          ),
+          const SizedBox(height: 16),
           FinanceKpiGrid(kpis: [
             FinanceKpi(
-                title: 'Revenue (MTD)',
+                title: 'Revenue',
                 value: fmt.money(monthSales.revenue),
                 icon: Icons.payments_outlined,
                 color: AppTheme.sageAccent,
                 trendPercent: revenueGrowth,
-                subtitle: 'Net sales from completed orders',
+                subtitle:
+                    'Net sales from completed orders • ${selection.label()}',
                 description:
-                    'Net sales for the current month from completed/paid orders. Separate from Gross Sales (before discounts).'),
+                    'Net sales for the selected period from completed/paid orders. Separate from Gross Sales (before discounts).'),
             FinanceKpi(
                 title: 'Gross Sales',
                 value: fmt.money(monthSales.grossSales),
@@ -173,7 +197,7 @@ class FinanceOverviewTab extends StatelessWidget {
                 color: netProfit >= 0 ? AppTheme.sageSuccess : scheme.error,
                 trendPercent: profitGrowth,
                 subtitle:
-                    'After ${cogs.isEstimated ? "estimated" : "actual"} COGS + operating expenses',
+                    'After ${cogs.isEstimated ? "estimated" : "actual"} COGS + operating expenses • ${selection.compactLabel()}',
                 description:
                     'Net sales minus COGS and operating expenses. COGS uses Actual sale-consumption stock movements when available; otherwise falls back to Estimated COGS from recipe/menu costing and is labeled clearly.'),
             FinanceKpi(
@@ -225,23 +249,23 @@ class FinanceOverviewTab extends StatelessWidget {
           ]),
           const SizedBox(height: 16),
           SectionCard(
-              title: 'P&L / COGS Snapshot (MTD)',
+              title: 'P&L / COGS Snapshot',
               icon: Icons.insights_outlined,
               iconColor: AppTheme.sageAccent,
-              badge: cogs.sourceLabel,
+              badge: '${cogs.sourceLabel} • ${selection.compactLabel()}',
               child: Wrap(spacing: 10, runSpacing: 10, children: [
                 _Metric(
                     label: 'Net Sales / Revenue',
                     value: fmt.money(monthSales.revenue),
                     color: AppTheme.sageAccent,
                     description:
-                        'Net sales for the month from completed/paid orders (after discounts where available).'),
+                        'Net sales for the selected period from completed/paid orders (after discounts where available).'),
                 _Metric(
                     label: 'Discounts',
                     value: fmt.money(monthSales.discounts),
                     color: AppTheme.warning,
                     description:
-                        'Total discounts for the month. Uses order discount fields when available; otherwise infers/falls back safely.'),
+                        'Total discounts for the selected period. Uses order discount fields when available; otherwise infers/falls back safely.'),
                 _Metric(
                     label: 'COGS',
                     value: fmt.money(cogs.amount),
@@ -253,7 +277,13 @@ class FinanceOverviewTab extends StatelessWidget {
                     value: fmt.money(grossProfit),
                     color:
                         grossProfit >= 0 ? AppTheme.sageSuccess : scheme.error,
-                    description: 'Net sales minus COGS for the month.'),
+                    description: 'Net sales minus COGS for the selected period.'),
+                _Metric(
+                    label: 'Operating Expenses',
+                    value: fmt.money(operating),
+                    color: AppTheme.warning,
+                    description:
+                        'Operating expenses for the selected period (excluding inventory purchases).'),
                 _Metric(
                     label: 'Net Profit',
                     value: fmt.money(netProfit),
@@ -286,7 +316,7 @@ class FinanceOverviewTab extends StatelessWidget {
               ])),
           const SizedBox(height: 16),
           SectionCard(
-              title: 'Gross Margin (by Menu Costing)',
+              title: 'Gross Margin (Recipe & Inventory Costing)',
               icon: Icons.restaurant_menu_rounded,
               iconColor: AppTheme.sageSuccess,
               badge: 'Separate from Actual COGS',
@@ -294,7 +324,7 @@ class FinanceOverviewTab extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                        'Recipe/menu costing margin. Actual COGS above uses stock-movement COGS when available and recipe-cost fallback.',
+                        'Recipe/menu and direct inventory costing margin. Actual COGS above uses stock-movement COGS when available and costing fallback.',
                         style: TextStyle(
                             fontSize: 12,
                             color: Theme.of(context)
@@ -307,13 +337,13 @@ class FinanceOverviewTab extends StatelessWidget {
                           value: fmt.money(menuCosting.revenue),
                           color: AppTheme.sageSuccess,
                           description:
-                              'Revenue used by the menu-costing margin view for the current month.'),
+                              'Revenue used by the costing margin view for the selected period.'),
                       _Metric(
-                          label: 'Est. COGS (recipe)',
+                          label: 'Est. COGS (recipe/inventory)',
                           value: fmt.money(menuCosting.estimatedCogs),
                           color: AppTheme.warning,
                           description:
-                              'Estimated COGS from recipe/unit costing for costed menu items. Separate from Actual COGS.'),
+                              'Estimated COGS from recipe/unit costing and direct inventory links for costed menu items. Separate from Actual COGS.'),
                       _Metric(
                           label: 'Gross margin',
                           value: fmt.money(menuCosting.grossMargin),
@@ -321,14 +351,14 @@ class FinanceOverviewTab extends StatelessWidget {
                               ? AppTheme.sageSuccess
                               : scheme.error,
                           description:
-                              'Gross Margin (by Menu Costing): revenue minus estimated recipe/unit COGS. Separate from Actual COGS.'),
+                              'Gross Margin (Recipe & Inventory Costing): revenue minus estimated recipe/unit/direct inventory COGS. Separate from Actual COGS.'),
                       _Metric(
                           label: 'Coverage',
                           value:
-                              '${menuCosting.withCosting}/${itemPerformance.length} items',
+                              '${menuCosting.withCosting}/${periodPerformance.length} items',
                           color: AppTheme.sageAccent,
                           description:
-                              'How many menu/performance items have recipe or unit costing available for margin estimates.'),
+                              'How many menu/performance items have recipe, unit, or direct inventory costing available for margin estimates.'),
                     ]),
                   ])),
           const SizedBox(height: 16),
@@ -375,7 +405,7 @@ class FinanceOverviewTab extends StatelessWidget {
                       Padding(
                           padding: const EdgeInsets.only(top: 8),
                           child: Text(
-                              'Some items lack recipe/unit costing; profit/COGS shown only where costing exists.',
+                              'Some items lack recipe, unit, or direct inventory costing; profit/COGS shown only where costing exists.',
                               style: TextStyle(
                                   fontSize: 12,
                                   color: Theme.of(context)
@@ -387,7 +417,7 @@ class FinanceOverviewTab extends StatelessWidget {
               title: 'Cash-out Trend',
               icon: Icons.show_chart_rounded,
               iconColor: AppTheme.sageAccent,
-              badge: 'Last 14 days',
+              badge: '14d • ${selection.compactLabel()}',
               child: CashflowTrendChart(
                   points: trendPoints, compactMoney: fmt.moneyCompact)),
           const SizedBox(height: 16),
@@ -395,11 +425,11 @@ class FinanceOverviewTab extends StatelessWidget {
               title: 'Expenses by Category',
               icon: Icons.pie_chart_outline_rounded,
               iconColor: const Color(0xFFA78BFA),
-              badge: 'This month',
+              badge: selection.compactLabel(),
               child: categoryData.isEmpty
-                  ? const EmptyState(
+                  ? EmptyState(
                       icon: Icons.pie_chart_outline,
-                      title: 'No expenses this month',
+                      title: 'No expenses in ${selection.label()}',
                       subtitle: 'Recorded expenses will be grouped here.')
                   : FinanceCategoryPieChart(
                       data: categoryData.take(6).toList(), money: fmt.money)),
@@ -444,26 +474,23 @@ class FinanceOverviewTab extends StatelessWidget {
     );
   }
 
-  _MenuCostingSummary _menuCostingForCurrentMonth(DateTime now) {
+  _MenuCostingSummary _menuCostingSummary(
+      List<MenuProfitRow> rows, DateTimeRange range) {
     double revenue = 0;
-    for (final sale in dailySales) {
-      final date = DateTime.tryParse(sale['date']?.toString() ?? '');
-      if (date == null) continue;
-      if (date.year != now.year || date.month != now.month) continue;
-      revenue += (sale['revenue'] as num?)?.toDouble() ?? 0;
-    }
     double estimatedCogs = 0;
     int withCosting = 0;
-    for (final item in itemPerformance) {
-      final costPerServing = (item['costPerServing'] as num?)?.toDouble() ??
-          (item['costPerUnit'] as num?)?.toDouble();
-      final qty = (item['quantity'] as num?)?.toDouble() ??
-          (item['quantitySold'] as num?)?.toDouble() ??
-          (item['count'] as num?)?.toDouble() ??
-          0;
-      if (costPerServing != null && costPerServing > 0 && qty > 0) {
-        estimatedCogs += costPerServing * qty;
+    for (final row in rows) {
+      revenue += row.revenue;
+      if (row.hasCosting) {
+        estimatedCogs += row.estimatedCogs;
         withCosting++;
+      }
+    }
+    if (revenue <= 0) {
+      for (final sale in dailySales) {
+        final date = DateTime.tryParse(sale['date']?.toString() ?? '');
+        if (date == null || !ReportPeriod.contains(range, date)) continue;
+        revenue += (sale['revenue'] as num?)?.toDouble() ?? 0;
       }
     }
     final grossMargin = revenue - estimatedCogs;

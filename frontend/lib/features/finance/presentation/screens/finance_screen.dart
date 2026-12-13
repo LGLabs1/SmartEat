@@ -1204,6 +1204,8 @@ class _FinanceScreenState extends State<FinanceScreen> {
           inventoryItems: _inventoryItems,
           damagedItems: _damagedItems,
           salesForecast: _salesForecast,
+          selection: _selection,
+          onSelectionChanged: _onSelectionChanged,
           isAdmin: _isAdmin,
           fmt: _fmt,
           onOpenExpenses: () => _goToFinanceTab(1),

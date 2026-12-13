@@ -231,6 +231,54 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     _recomputeCost();
   }
 
+  Future<void> _refreshPricesFromInventory() async {
+    try {
+      final inventory = await FirebaseService.getInventoryItems();
+      if (!mounted) return;
+      setState(() {
+        _inventoryItems = List<Map<String, dynamic>>.from(inventory);
+        _hasLoaded = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Could not refresh inventory prices. Try again.')));
+      return;
+    }
+    if (!mounted) return;
+    var refreshed = 0;
+    var missing = 0;
+    final updated = <Map<String, dynamic>>[];
+    for (final raw in _ingredients) {
+      final ingredient = Map<String, dynamic>.from(raw);
+      final inventoryItem = _inventoryForIngredient(ingredient);
+      if (inventoryItem == null) {
+        missing++;
+        updated.add(ingredient);
+        continue;
+      }
+      final unit =
+          (ingredient['unit'] ?? inventoryItem['unit'] ?? '').toString();
+      ingredient['unitCost'] = _recipeUnitCost(inventoryItem, unit);
+      ingredient['inventoryUnit'] =
+          (inventoryItem['unit'] ?? inventoryItem['baseUnit'] ?? unit)
+              .toString();
+      refreshed++;
+      updated.add(ingredient);
+    }
+    setState(() => _ingredients = updated);
+    _recomputeCost();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(
+        missing > 0
+            ? 'Refreshed $refreshed ingredient price(s) from inventory. '
+                '$missing item(s) not found and left unchanged.'
+            : 'Refreshed $refreshed ingredient price(s) from inventory.',
+      ),
+    ));
+  }
+
   Future<void> _saveRecipe() async {
     if (!_formKey.currentState!.validate()) return;
     if (_ingredients.isEmpty) {
@@ -419,6 +467,11 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                                   spacing: 6,
                                   runSpacing: 6,
                                   children: [
+                                    OutlinedButton.icon(
+                                      onPressed: _refreshPricesFromInventory,
+                                      icon: const Icon(Icons.sync, size: 16),
+                                      label: const Text('Refresh prices'),
+                                    ),
                                     OutlinedButton.icon(
                                       onPressed: _addFromInventory,
                                       icon: const Icon(Icons.search, size: 16),

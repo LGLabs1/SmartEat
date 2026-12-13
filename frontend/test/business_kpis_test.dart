@@ -227,4 +227,33 @@ void main() {
       expect(kpi.forecastRevenue, 100);
     });
   });
+
+  group('BusinessKpis operating expenses', () {
+    test('payroll payouts count as operating expenses', () {
+      final expense = {
+        'amount': 3200.0,
+        'category': 'Payroll',
+        'source': 'payroll_payout',
+        'date': '2026-10-05T00:00:00.000Z',
+      };
+
+      expect(BusinessKpis.isOperatingExpense(expense), isTrue);
+      expect(
+        BusinessKpis.operatingExpenses([expense]),
+        3200,
+      );
+    });
+
+    test('inventory purchases stay out of operating expenses', () {
+      final expense = {
+        'amount': 500.0,
+        'category': 'Ingredients',
+        'source': 'inventory_purchase',
+        'date': '2026-10-05T00:00:00.000Z',
+      };
+
+      expect(BusinessKpis.isOperatingExpense(expense), isFalse);
+      expect(BusinessKpis.operatingExpenses([expense]), 0);
+    });
+  });
 }
