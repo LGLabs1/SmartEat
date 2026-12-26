@@ -30,6 +30,8 @@ class _RegisterScreenState extends State<RegisterScreen>
   static const String _emailJsServiceId = 'service_a739dzd';
   static const String _emailJsTemplateId = 'template_6auftt7';
   static const String _emailJsPublicKey = 'PF41GpUmvHJ1Ck7c4';
+  static const String _emailJsFallbackOrigin =
+      'https://smart-eat-2eaf7.web.app';
 
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
@@ -532,10 +534,15 @@ class _RegisterScreenState extends State<RegisterScreen>
         },
       };
 
+      final baseUri = Uri.base;
+      final origin = (baseUri.scheme == 'http' || baseUri.scheme == 'https')
+          ? baseUri.origin
+          : _emailJsFallbackOrigin;
+
       final response = await http.post(
         Uri.parse('https://api.emailjs.com/api/v1.0/email/send'),
         headers: {
-          'origin': Uri.base.origin,
+          'origin': origin,
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },

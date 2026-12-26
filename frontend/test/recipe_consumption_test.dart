@@ -64,6 +64,27 @@ void main() {
       expect(ingredient['quantityPerServing'], 75);
       expect(recipe['costPerServing'], closeTo(15, 0.0001));
     });
+
+    test('normalizes legacy can and bottle ingredient units to pcs', () {
+      final recipe = RecipeConsumption.normalizeRecipe({
+        'baseServings': 1,
+        'ingredients': [
+          {
+            'name': 'Water',
+            'unit': 'bottle',
+            'inventoryUnit': 'can',
+            'quantityPerServing': 0.5,
+            'unitCost': 10,
+          },
+        ],
+      });
+
+      final ingredient =
+          (recipe['ingredients'] as List).single as Map<String, dynamic>;
+      expect(ingredient['unit'], 'pcs');
+      expect(ingredient['inventoryUnit'], 'pcs');
+      expect(ingredient['quantityPerServing'], 0.5);
+    });
   });
 
   group('RecipeConsumption.buildPlan', () {
@@ -162,6 +183,33 @@ void main() {
       expect(plan.requiredByInventoryId['bottle'], 3);
       expect(plan.lines.single.source, 'direct');
       expect(plan.perServingByMenuId, isEmpty);
+    });
+
+    test('supports fractional pcs quantities in recipes', () {
+      final inventory = _inventory(id: 'egg', name: 'Egg', unit: 'pcs');
+      final plan = RecipeConsumption.buildPlan(
+        orderItems: [
+          {'menuItemId': 'm1', 'quantity': 2},
+        ],
+        menuById: {
+          'm1': {'id': 'm1', 'name': 'Egg Dish', 'recipeId': 'r1'},
+        },
+        recipeById: {
+          'r1': {
+            'ingredients': [
+              {
+                'name': 'Egg',
+                'inventoryItemId': 'egg',
+                'unit': 'pcs',
+                'quantityPerServing': 0.5,
+              },
+            ],
+          },
+        },
+        inventoryById: RecipeConsumption.indexById([inventory]),
+      );
+
+      expect(plan.requiredByInventoryId['egg'], closeTo(1, 0.0001));
     });
 
     test('throws when an ingredient inventory item is missing', () {

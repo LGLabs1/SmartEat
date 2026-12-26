@@ -9,7 +9,6 @@ class OrderFinanceFacts {
     required this.status,
     required this.completed,
     required this.grossSales,
-    required this.discounts,
     required this.netSales,
     required this.items,
   });
@@ -19,7 +18,6 @@ class OrderFinanceFacts {
   final String status;
   final bool completed;
   final double grossSales;
-  final double discounts;
   final double netSales;
   final List<Map<String, dynamic>> items;
 }
@@ -28,21 +26,18 @@ class PeriodKpi {
   const PeriodKpi({
     required this.revenue,
     required this.grossSales,
-    required this.discounts,
     required this.orders,
     required this.itemsSold,
   });
 
   final double revenue;
   final double grossSales;
-  final double discounts;
   final double orders;
   final double itemsSold;
 
   double get averageOrderValue => orders > 0 ? revenue / orders : 0;
   double get averageSellingPricePerItem =>
       itemsSold > 0 ? revenue / itemsSold : 0;
-  double get averageDiscountPerOrder => orders > 0 ? discounts / orders : 0;
   double get netSales => revenue;
   int get ordersCount => orders.round();
 }
@@ -201,29 +196,19 @@ class BusinessKpis {
       return sum + _num(item['price']) * _num(item['quantity']);
     });
     final grossSales = subtotal > 0 ? subtotal : computedSubtotal;
-    final explicitDiscount = _num(order['discountAmount'] ??
-        order['discountTotal'] ??
-        order['discount'] ??
-        order['discounts']);
     final total = _num(order['totalAmount'] ??
         order['netAmount'] ??
         order['netTotal'] ??
         order['amount']);
-    final inferredDiscount = (grossSales > 0 && total > 0 && grossSales > total)
-        ? (grossSales - total)
-        : 0.0;
-    final discounts =
-        explicitDiscount > 0 ? explicitDiscount : inferredDiscount;
     final netSales = total > 0
         ? total
-        : (grossSales - discounts).clamp(0, double.infinity).toDouble();
+        : grossSales.clamp(0, double.infinity).toDouble();
     return OrderFinanceFacts(
       order: order,
       date: orderDate(order),
       status: orderStatus(order),
       completed: isCompletedOrder(order),
       grossSales: grossSales > 0 ? grossSales : netSales,
-      discounts: discounts < 0 ? 0 : discounts,
       netSales: netSales,
       items: items,
     );
@@ -249,16 +234,11 @@ class BusinessKpis {
     DateTime? start,
     DateTime? end,
   }) {
-    double revenue = 0,
-        grossSales = 0,
-        discounts = 0,
-        itemsSold = 0,
-        orderCount = 0;
+    double revenue = 0, grossSales = 0, itemsSold = 0, orderCount = 0;
     for (final facts in completedOrderFacts(orders, start: start, end: end)) {
       orderCount++;
       revenue += facts.netSales;
       grossSales += facts.grossSales;
-      discounts += facts.discounts;
       for (final item in facts.items) {
         itemsSold += _num(item['quantity']);
       }
@@ -266,7 +246,6 @@ class BusinessKpis {
     return PeriodKpi(
       revenue: revenue,
       grossSales: grossSales,
-      discounts: discounts,
       orders: orderCount,
       itemsSold: itemsSold,
     );

@@ -500,7 +500,7 @@ class FirestoreInsightsService {
         if (status == 'completed') {
           todayRevenue += (data['totalAmount'] as num?)?.toDouble() ?? 0.0;
           completedOrdersCount++;
-        } else if (status == 'pending') {
+        } else if (FirebaseService.isActiveOrderStatus(status)) {
           pendingOrdersCount++;
         }
         for (final item in (data['items'] as List? ?? [])) {
@@ -542,7 +542,6 @@ class FirestoreInsightsService {
         'topSeller': topSeller,
         'lowStockCount': lowStockCount,
         'lowStockNames': lowStockNames,
-        'menuNoImageCount': 0,
         'totalInventoryCount': inventorySnap.docs.length,
         'totalMenuCount': menuSnap.docs.length,
       };
@@ -559,7 +558,6 @@ class FirestoreInsightsService {
         'topSeller': 'None',
         'lowStockCount': 0,
         'lowStockNames': <String>[],
-        'menuNoImageCount': 0,
         'totalInventoryCount': 0,
         'totalMenuCount': 0,
       };

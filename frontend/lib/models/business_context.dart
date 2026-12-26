@@ -80,10 +80,8 @@ class BusinessContext {
 
   // Finance (recent KPI expansion - optional/backward-compatible)
   final double grossSalesMonth;
-  final double discountsMonth;
   final double netSalesMonth;
   final double grossSalesWeek;
-  final double discountsWeek;
   final double netSalesWeek;
   final double actualCogsMonth;
   final String
@@ -101,7 +99,6 @@ class BusinessContext {
   final double averageOrderValueMonth;
   final double averageItemSellingPriceMonth;
   final double todayGrossSales;
-  final double todayDiscounts;
   final double todayNetSales;
   final double yesterdayNetSales;
   final double weekGrossSales;
@@ -193,10 +190,8 @@ class BusinessContext {
     this.returningCustomerRatePercent = 0,
     this.uniqueCustomers = 0,
     this.grossSalesMonth = 0,
-    this.discountsMonth = 0,
     this.netSalesMonth = 0,
     this.grossSalesWeek = 0,
-    this.discountsWeek = 0,
     this.netSalesWeek = 0,
     this.actualCogsMonth = 0,
     this.cogsSourceMonth = 'Unavailable',
@@ -212,7 +207,6 @@ class BusinessContext {
     this.averageOrderValueMonth = 0,
     this.averageItemSellingPriceMonth = 0,
     this.todayGrossSales = 0,
-    this.todayDiscounts = 0,
     this.todayNetSales = 0,
     this.yesterdayNetSales = 0,
     this.weekGrossSales = 0,
@@ -250,13 +244,13 @@ class BusinessContext {
     sb.writeln(
         'Today net    : \u20B1${_fmt(todayNetSales > 0 ? todayNetSales : todayRevenue)} (${_sign(dayChangePercent)}% vs yesterday net)');
     sb.writeln(
-        'Today gross  : \u20B1${_fmt(todayGrossSales)} | discounts: \u20B1${_fmt(todayDiscounts)}');
+        'Today gross  : \u20B1${_fmt(todayGrossSales)}');
     sb.writeln(
         'Yesterday net: \u20B1${_fmt(yesterdayNetSales > 0 ? yesterdayNetSales : yesterdayRevenue)}');
     sb.writeln(
-        'This Week net: \u20B1${_fmt(netSalesWeek > 0 ? netSalesWeek : weekRevenue)} | gross: \u20B1${_fmt(grossSalesWeek)} | discounts: \u20B1${_fmt(discountsWeek)}');
+        'This Week net: \u20B1${_fmt(netSalesWeek > 0 ? netSalesWeek : weekRevenue)} | gross: \u20B1${_fmt(grossSalesWeek)}');
     sb.writeln(
-        '$thisMonth (MTD) net: \u20B1${_fmt(netSalesMonth > 0 ? netSalesMonth : monthRevenue)} | gross: \u20B1${_fmt(grossSalesMonth)} | discounts: \u20B1${_fmt(discountsMonth)} (${_sign(revenueGrowthMonthPercent != 0 ? revenueGrowthMonthPercent : monthlyGrowthPercent)}% vs $lastMonth)');
+        '$thisMonth (MTD) net: \u20B1${_fmt(netSalesMonth > 0 ? netSalesMonth : monthRevenue)} | gross: \u20B1${_fmt(grossSalesMonth)} (${_sign(revenueGrowthMonthPercent != 0 ? revenueGrowthMonthPercent : monthlyGrowthPercent)}% vs $lastMonth)');
     sb.writeln(
         'Avg order value: \u20B1${_fmt(averageOrderValueMonth > 0 ? averageOrderValueMonth : averageOrderValue)} | Avg item selling price: \u20B1${_fmt(averageItemSellingPriceMonth)}');
     sb.writeln();

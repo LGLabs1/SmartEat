@@ -167,8 +167,7 @@ class _InventoryFeatureScreenState extends State<InventoryFeatureScreen> {
     final state = notifier.state;
     final items = state.items;
     final currentUser = FirebaseService.getCurrentUser();
-    final performedBy =
-        currentUser?.displayName ?? currentUser?.email ?? 'admin';
+    final performedBy = currentUser?.uid ?? 'admin';
     final error = state.error;
     final showError = error != null && error != _dismissedError;
 

@@ -975,7 +975,7 @@ class DashboardModel {
     }
 
     bool isPending(Map d) =>
-        (d['status'] ?? '').toString().trim().toLowerCase() == 'pending';
+        FirebaseService.isActiveOrderStatus((d['status'] ?? '').toString());
 
     double sumRevenue(List<Map<String, dynamic>> docs) =>
         docs.where(isCompleted).fold(

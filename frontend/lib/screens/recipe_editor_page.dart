@@ -20,12 +20,16 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _descController = TextEditingController();
+  final _estimatedServingsController = TextEditingController(text: '1');
 
   List<Map<String, dynamic>> _ingredients = [];
   List<Map<String, dynamic>> _inventoryItems = [];
   bool _isLoading = false;
   bool _hasLoaded = false;
   bool _isSaving = false;
+  bool _isBatchCooked = false;
+  String _outputInventoryItemId = '';
+  String _outputInventoryItemName = '';
 
   @override
   void initState() {
@@ -35,6 +39,13 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
       final normalized = RecipeConsumption.normalizeRecipe(recipe);
       _nameController.text = (normalized['name'] ?? '').toString();
       _descController.text = (normalized['description'] ?? '').toString();
+      _isBatchCooked = RecipeConsumption.isBatchRecipe(normalized);
+      _estimatedServingsController.text =
+          RecipeConsumption.recipeYield(normalized).toString();
+      _outputInventoryItemId =
+          (normalized['outputInventoryItemId'] ?? '').toString();
+      _outputInventoryItemName =
+          (normalized['outputInventoryItemName'] ?? '').toString();
       final ingredients = normalized['ingredients'];
       if (ingredients is List) {
         _ingredients = ingredients
@@ -50,6 +61,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
   void dispose() {
     _nameController.dispose();
     _descController.dispose();
+    _estimatedServingsController.dispose();
     super.dispose();
   }
 
@@ -68,41 +80,53 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
     }
   }
 
+  double get _estimatedServings {
+    final value = double.tryParse(_estimatedServingsController.text.trim());
+    if (value == null || value <= 0) return 1.0;
+    return value;
+  }
+
   void _recomputeCost() {
     final updated = <Map<String, dynamic>>[];
     for (final raw in _ingredients) {
       final ingredient = Map<String, dynamic>.from(raw);
-      final qtyRaw = ingredient['quantityPerServing'] ?? ingredient['quantity'];
+      final qtyRaw = ingredient['quantity'];
       final qty = qtyRaw is num
           ? qtyRaw.toDouble()
           : double.tryParse(qtyRaw?.toString() ?? '') ?? 0.0;
-      final unitCostRaw = ingredient['unitCost'];
-      final unitCost = unitCostRaw is num
-          ? unitCostRaw.toDouble()
-          : double.tryParse(unitCostRaw?.toString() ?? '') ?? 0.0;
+      final unitCost = (ingredient['unitCost'] is num)
+          ? (ingredient['unitCost'] as num).toDouble()
+          : double.tryParse(ingredient['unitCost']?.toString() ?? '') ?? 0.0;
+      final perServing = _isBatchCooked ? (qty / _estimatedServings) : qty;
       ingredient['quantity'] = qty;
-      ingredient['quantityPerServing'] = qty;
+      ingredient['quantityPerServing'] = perServing;
       ingredient['unitCost'] = unitCost;
-      ingredient['totalCost'] = qty * unitCost;
+      ingredient['totalCost'] = _isBatchCooked ? (qty * unitCost) : (perServing * unitCost);
       updated.add(ingredient);
     }
     setState(() => _ingredients = updated);
   }
 
-  double get _costPerServing {
+  double get _batchCost {
     var sum = 0.0;
     for (final ingredient in _ingredients) {
-      final qtyRaw = ingredient['quantityPerServing'] ?? ingredient['quantity'];
-      final qty = qtyRaw is num
-          ? qtyRaw.toDouble()
-          : double.tryParse(qtyRaw?.toString() ?? '') ?? 0.0;
-      final unitCostRaw = ingredient['unitCost'];
-      final unitCost = unitCostRaw is num
-          ? unitCostRaw.toDouble()
-          : double.tryParse(unitCostRaw?.toString() ?? '') ?? 0.0;
+      final qty = (ingredient['quantity'] is num)
+          ? (ingredient['quantity'] as num).toDouble()
+          : double.tryParse(ingredient['quantity']?.toString() ?? '') ?? 0.0;
+      final unitCost = (ingredient['unitCost'] is num)
+          ? (ingredient['unitCost'] as num).toDouble()
+          : double.tryParse(ingredient['unitCost']?.toString() ?? '') ?? 0.0;
       sum += qty * unitCost;
     }
     return sum;
+  }
+
+  double get _costPerServing {
+    if (_isBatchCooked) {
+      final servings = _estimatedServings;
+      return servings > 0 ? _batchCost / servings : _batchCost;
+    }
+    return _batchCost;
   }
 
   Map<String, dynamic>? _inventoryForIngredient(
@@ -287,31 +311,45 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
       return;
     }
     final invalidIngredient = _ingredients.any((ingredient) {
-      final qtyRaw = ingredient['quantityPerServing'] ?? ingredient['quantity'];
+      final qtyRaw = ingredient['quantity'];
       final qty = qtyRaw is num
           ? qtyRaw.toDouble()
           : double.tryParse(qtyRaw?.toString() ?? '') ?? 0.0;
       return qty <= 0;
     });
     if (invalidIngredient) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Each ingredient needs a quantity per serving')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(_isBatchCooked
+              ? 'Each ingredient needs a quantity per batch'
+              : 'Each ingredient needs a quantity per serving')));
+      return;
+    }
+    if (_isBatchCooked && _estimatedServings <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Estimated servings per batch must be greater than zero')));
       return;
     }
 
     setState(() => _isSaving = true);
     _recomputeCost();
-    final cost = _costPerServing;
+    final batchCost = _batchCost;
+    final costPerServing = _costPerServing;
+    final estimated = _estimatedServings;
     final recipeData = {
       'name': _nameController.text.trim(),
       'description': _descController.text.trim(),
-      'baseServings': 1.0,
-      'batchYield': 1.0,
+      'baseServings': _isBatchCooked ? estimated : 1.0,
+      'batchYield': _isBatchCooked ? estimated : 1.0,
+      'estimatedServingsPerBatch': _isBatchCooked ? estimated : 1.0,
+      'isBatchCooked': _isBatchCooked,
+      'costingMode': _isBatchCooked ? 'byBatch' : 'perServing',
       'ingredients': _ingredients,
-      'batchCost': cost,
-      'costPerServing': cost,
+      'batchCost': batchCost,
+      'costPerServing': costPerServing,
       'costingMethod': 'recipe',
       'costSource': 'recipe_calculated',
+      'outputInventoryItemId': _outputInventoryItemId,
+      'outputInventoryItemName': _outputInventoryItemName,
     };
     try {
       if (widget.recipe != null && widget.recipe!['id'] != null) {
@@ -352,7 +390,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
             children: [
               Text(isEdit ? 'Edit Recipe' : 'New Recipe'),
               Text(
-                'Per-serving costing',
+                _isBatchCooked ? 'Batch cooking + per-serving costing' : 'Per-serving costing',
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
@@ -426,36 +464,86 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                                       maxLines: 2,
                                     ),
                                     const SizedBox(height: 12),
-                                    Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: AppTheme.sageBlue
-                                            .withValues(alpha: .1),
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: AppTheme.sageBlue
-                                              .withValues(alpha: .22),
+                                    SwitchListTile.adaptive(
+                                      contentPadding: EdgeInsets.zero,
+                                      value: _isBatchCooked,
+                                      title: const Text('Cook by batch'),
+                                      subtitle: Text(
+                                        _isBatchCooked
+                                            ? 'Set ingredient quantities for one batch. When you cook, actual servings will scale ingredient deduction.'
+                                            : 'Set ingredient quantities per serving. Stock is deducted when orders are completed.',
+                                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                                      ),
+                                      onChanged: (v) {
+                                        setState(() {
+                                          _isBatchCooked = v;
+                                          if (_isBatchCooked &&
+                                              (double.tryParse(_estimatedServingsController.text.trim()) ?? 0) <= 0) {
+                                            _estimatedServingsController.text = '1';
+                                          }
+                                        });
+                                        _recomputeCost();
+                                      },
+                                    ),
+                                    if (_isBatchCooked) ...[
+                                      const SizedBox(height: 8),
+                                      TextFormField(
+                                        controller: _estimatedServingsController,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Estimated servings per batch *',
+                                          prefixIcon: Icon(Icons.batch_prediction_outlined),
+                                          helperText: 'You can adjust actual servings when cooking the batch.',
+                                        ),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                        inputFormatters: [
+                                          FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
+                                        ],
+                                        validator: (v) {
+                                          if (!_isBatchCooked) return null;
+                                          final n = double.tryParse((v ?? '').trim());
+                                          if (n == null || n <= 0) return 'Enter estimated servings';
+                                          return null;
+                                        },
+                                        onChanged: (_) => _recomputeCost(),
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.sageBlue.withValues(alpha: .1),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: AppTheme.sageBlue.withValues(alpha: .22)),
+                                        ),
+                                        child: Text(
+                                          _outputInventoryItemName.trim().isEmpty
+                                              ? 'Saving will create/link a prepared-stock inventory item for POS. Cooking a batch deducts raw ingredients and adds prepared servings.'
+                                              : 'Prepared stock item: $_outputInventoryItemName. Cooking deducts raw ingredients and adds prepared servings.',
+                                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                                         ),
                                       ),
-                                      child: Row(
-                                        children: [
-                                          const Icon(Icons.percent_rounded,
-                                              size: 18,
-                                              color: AppTheme.sageCyan),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(
-                                              'Quantities and costs are for one serving. SmartEat multiplies by ordered quantity when the order is completed.',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: scheme.onSurfaceVariant,
+                                    ] else
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.all(12),
+                                        decoration: BoxDecoration(
+                                          color: AppTheme.sageBlue.withValues(alpha: .1),
+                                          borderRadius: BorderRadius.circular(12),
+                                          border: Border.all(color: AppTheme.sageBlue.withValues(alpha: .22)),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Icon(Icons.percent_rounded, size: 18, color: AppTheme.sageCyan),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Text(
+                                                'Quantities and costs are for one serving. SmartEat multiplies by ordered quantity when the order is completed.',
+                                                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                                               ),
                                             ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
-                                    ),
                                   ],
                                 ),
                               ),
@@ -495,6 +583,7 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
                                               key: ValueKey(
                                                   '${_ingredients[i]['inventoryItemId'] ?? _ingredients[i]['name']}_$i'),
                                               ingredient: _ingredients[i],
+                                              isBatch: _isBatchCooked,
                                               onChanged: _recomputeCost,
                                               onUnitChanged: (unit) =>
                                                   _changeIngredientUnit(
@@ -613,6 +702,22 @@ class _RecipeEditorPageState extends State<RecipeEditorPage> {
       ),
       child: Column(
         children: [
+          if (_isBatchCooked) ...[
+            _CostTile(
+              label: 'Batch cost',
+              value: '₱${_batchCost.toStringAsFixed(2)}',
+              color: AppTheme.sageCyan,
+              icon: Icons.inventory_2_outlined,
+            ),
+            const SizedBox(height: 8),
+            _CostTile(
+              label: 'Estimated servings',
+              value: _estimatedServings.toStringAsFixed(_estimatedServings % 1 == 0 ? 0 : 2),
+              color: AppTheme.sageBlue,
+              icon: Icons.pie_chart_outline,
+            ),
+            const SizedBox(height: 8),
+          ],
           _CostTile(
             label: 'Cost / serving',
             value: '₱${_costPerServing.toStringAsFixed(2)}',
@@ -656,19 +761,21 @@ class _IngredientRow extends StatelessWidget {
     required this.onChanged,
     required this.onUnitChanged,
     required this.onRemove,
+    this.isBatch = false,
   });
 
   final Map<String, dynamic> ingredient;
   final VoidCallback onChanged;
   final ValueChanged<String> onUnitChanged;
   final VoidCallback onRemove;
+  final bool isBatch;
 
   static final List<String> _units = UnitConversion.catalogCodes;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final qtyRaw = ingredient['quantityPerServing'] ?? ingredient['quantity'];
+    final qtyRaw = ingredient['quantity'];
     final qty = qtyRaw is num
         ? qtyRaw.toDouble()
         : double.tryParse(qtyRaw?.toString() ?? '') ?? 0.0;
@@ -692,20 +799,22 @@ class _IngredientRow extends StatelessWidget {
 
     final qtyField = TextFormField(
       key: ValueKey(
-          'qty_${ingredient['inventoryItemId']}_${ingredient['name']}'),
+          'qty_${ingredient['inventoryItemId']}_${ingredient['name']}_${isBatch ? 'batch' : 'serving'}'),
       initialValue: qty.toString(),
-      decoration: const InputDecoration(
-        labelText: 'Qty / serving',
+      decoration: InputDecoration(
+        labelText: isBatch ? 'Qty / batch' : 'Qty / serving',
+        helperText: unit == 'pcs' ? 'Fractional pieces allowed, e.g. 0.5' : null,
         isDense: true,
       ),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [
-        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+        FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
       ],
       onChanged: (v) {
         final value = double.tryParse(v) ?? 0;
         ingredient['quantity'] = value;
-        ingredient['quantityPerServing'] = value;
+        // quantityPerServing is recomputed in _recomputeCost for batch mode.
+        if (!isBatch) ingredient['quantityPerServing'] = value;
         onChanged();
       },
     );
@@ -719,7 +828,12 @@ class _IngredientRow extends StatelessWidget {
         isDense: true,
       ),
       items: units
-          .map((value) => DropdownMenuItem(value: value, child: Text(value)))
+          .map((value) => DropdownMenuItem(
+                value: value,
+                child: Text(
+                  UnitConversion.definitionFor(value)?.label ?? value,
+                ),
+              ))
           .toList(),
       onChanged: (value) {
         if (value != null) onUnitChanged(value);
@@ -736,7 +850,7 @@ class _IngredientRow extends StatelessWidget {
       ),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [
-        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+        FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
       ],
       onChanged: (v) {
         ingredient['unitCost'] = double.tryParse(v) ?? 0;
@@ -1124,7 +1238,12 @@ class _CreateInventoryItemDialogState
                   initialValue: _unitController.text,
                   decoration: const InputDecoration(labelText: 'Unit *'),
                   items: _units
-                      .map((u) => DropdownMenuItem(value: u, child: Text(u)))
+                      .map((u) => DropdownMenuItem(
+                            value: u,
+                            child: Text(
+                              UnitConversion.definitionFor(u)?.label ?? u,
+                            ),
+                          ))
                       .toList(),
                   onChanged: (v) =>
                       setState(() => _unitController.text = v ?? 'pcs'),
@@ -1151,7 +1270,7 @@ class _CreateInventoryItemDialogState
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+                    FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
                   ],
                   validator: (v) =>
                       double.tryParse(v ?? '') == null ? 'Required' : null,
@@ -1163,7 +1282,7 @@ class _CreateInventoryItemDialogState
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+                    FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
                   ],
                 ),
                 const SizedBox(height: 10),

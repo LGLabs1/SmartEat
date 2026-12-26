@@ -299,12 +299,6 @@ class _FinanceReportsTabState extends State<FinanceReportsTab> {
             badge: _periodLabel,
             child: Column(children: [
               _RowLine(
-                  label: 'Gross Sales',
-                  value: widget.fmt.money(sales.grossSales)),
-              _RowLine(
-                  label: 'Discounts (backward-compatible)',
-                  value: '- ${widget.fmt.money(sales.discounts)}'),
-              _RowLine(
                   label: 'Net Sales / Revenue',
                   value: widget.fmt.money(sales.revenue),
                   strong: true),

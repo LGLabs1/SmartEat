@@ -426,7 +426,12 @@ final List<_ErrorPattern> _errorPatterns = [
     userMessage: 'This account has been disabled. Contact your admin for help.',
   ),
   _ErrorPattern(
-    keywords: ['permission-denied', 'unauthorized', 'not authorized'],
+    keywords: [
+      'permission-denied',
+      'unauthorized',
+      'not authorized',
+      'access denied',
+    ],
     userMessage: 'You don\'t have permission to perform this action.',
   ),
   _ErrorPattern(
@@ -458,6 +463,15 @@ final List<_ErrorPattern> _errorPatterns = [
   _ErrorPattern(
     keywords: ['unauthenticated', 'not signed in'],
     userMessage: 'Your session has expired. Please sign in again.',
+  ),
+  _ErrorPattern(
+    keywords: [
+      'incomplete orders',
+      'still has an active order',
+      'active order',
+    ],
+    userMessage:
+        'This table has incomplete orders. Complete them before clearing the table.',
   ),
   _ErrorPattern(
     keywords: ['time in required'],

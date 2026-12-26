@@ -36,8 +36,8 @@ void main() {
       'skeleton-dashboard-briefing',
     ],
     'SkeletonFinance': [
+      'skeleton-finance-period',
       'skeleton-finance-kpis',
-      'skeleton-finance-pnl',
       'skeleton-finance-margin',
     ],
     'SkeletonPOS': ['skeleton-pos-grid'],
@@ -183,6 +183,30 @@ void main() {
       });
     }
   }
+
+  testWidgets('SkeletonFinance matches the 6-KPI 3-column overview',
+      (tester) async {
+    await setSurface(tester, const Size(900, 1000));
+    await expectSkeleton(tester, const SkeletonFinance());
+
+    final grid =
+        tester.widget<Wrap>(find.byKey(const Key('skeleton-finance-kpis')));
+    expect(grid.children.length, 6);
+    expect(grid.spacing, 12);
+    final tiles = find.descendant(
+      of: find.byKey(const Key('skeleton-finance-kpis')),
+      matching: find.byWidgetPredicate(
+        (w) => w is SkeletonBlock && w.padding != null,
+      ),
+    );
+    expect(tiles, findsNWidgets(6));
+    for (final tile in tiles.evaluate()) {
+      final block = tile.widget as SkeletonBlock;
+      expect(block.height, lessThanOrEqualTo(64));
+      expect(block.width, closeTo((900 - 32 - 24) / 3, 0.01));
+    }
+    expect(find.byKey(const Key('skeleton-finance-pnl')), findsNothing);
+  });
 
   testWidgets('SkeletonPOS respects supplied layout parameters',
       (tester) async {

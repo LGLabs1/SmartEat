@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import '../../../../../models/inventory_item.dart';
 import '../../../../../theme.dart';
 import '../../data/models/stock_movement.dart';
+import '../../domain/services/unit_conversion.dart';
 import '../../domain/usecases/health_score.dart';
 import '../../domain/usecases/inventory_value.dart';
 import '../../domain/usecases/reports.dart';
@@ -199,7 +200,7 @@ class InventoryOverviewScreen extends StatelessWidget {
                               children: [
                                 Expanded(child: Text(s.item.name)),
                                 Text(
-                                  '${s.suggestedQtyBase.toStringAsFixed(2)} ${s.item.unit}',
+                                  '${UnitConversion.formatNumber(s.suggestedQtyBase)} ${s.item.unit}',
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
                                     color: AppTheme.warning,

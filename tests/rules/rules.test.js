@@ -202,8 +202,8 @@ test('orders: forged totals are denied and legitimate POS flows still work', asy
     eateryId: 'E1',
     createdBy: 'staff',
     createdByName: 'Seed Staff',
-    status: 'pending',
-    items: [{ menuItemId: 'm1', quantity: 2, price: 10 }],
+    status: 'preparing',
+    items: [{ menuItemId: 'm1', quantity: 2, price: 10, servedQty: 0 }],
     totalAmount: 20,
   };
 
@@ -226,7 +226,7 @@ test('orders: forged totals are denied and legitimate POS flows still work', asy
       updatedAt: new Date(),
     }),
   );
-  await assertFails(o1.update({ status: 'pending', totalAmount: -1 }));
+  await assertFails(o1.update({ status: 'preparing', totalAmount: -1 }));
   await assertFails(o1.update({ eateryId: 'E2' }));
 
   await assertSucceeds(
@@ -234,11 +234,80 @@ test('orders: forged totals are denied and legitimate POS flows still work', asy
   );
   await assertSucceeds(
     staff.doc('eateries/E1/orders/o2').update({
-      items: [{ menuItemId: 'm1', quantity: 3, price: 10 }],
+      items: [{ menuItemId: 'm1', quantity: 3, price: 10, servedQty: 0 }],
       totalAmount: 30,
       updatedAt: new Date(),
     }),
   );
+  await assertSucceeds(
+    staff.doc('eateries/E1/orders/o2').update({
+      items: [{ menuItemId: 'm1', quantity: 3, price: 10, servedQty: 3 }],
+      updatedAt: new Date(),
+    }),
+  );
+});
+
+test('orders: table numbers are validated and immutable', async () => {
+  await seedBase();
+  const staff = db('staff');
+  const order = {
+    eateryId: 'E1',
+    createdBy: 'staff',
+    createdByName: 'Seed Staff',
+    status: 'preparing',
+    items: [{ menuItemId: 'm1', quantity: 1, price: 10, servedQty: 0 }],
+    totalAmount: 10,
+    tableNumber: 3,
+  };
+  const ref = 'eateries/E1/orders/t1';
+
+  await assertSucceeds(staff.doc(ref).set(order));
+  await assertFails(staff.doc('eateries/E1/orders/bad').set({ ...order, tableNumber: 0 }));
+  await assertFails(
+    staff.doc('eateries/E1/orders/bad').set({ ...order, tableNumber: 201 }),
+  );
+  await assertFails(
+    staff.doc(ref).update({ tableNumber: 4, updatedAt: new Date() }),
+  );
+  await assertSucceeds(
+    staff.doc(ref).update({
+      status: 'completed',
+      completedAt: new Date(),
+      updatedAt: new Date(),
+    }),
+  );
+});
+
+test('table locks: staff reserves same-eatery tables with a matching lock id', async () => {
+  await seedBase();
+  const staff = db('staff');
+  const lock = {
+    eateryId: 'E1',
+    tableNumber: 3,
+    activeOrderId: 'o1',
+    updatedBy: 'staff',
+    updatedAt: new Date(),
+  };
+
+  await assertSucceeds(staff.doc('eateries/E1/table_locks/3').set(lock));
+  await assertSucceeds(
+    staff.doc('eateries/E1/table_locks/3').update({
+      activeOrderId: 'o2',
+      updatedAt: new Date(),
+    }),
+  );
+  await assertFails(
+    staff.doc('eateries/E1/table_locks/4').set({ ...lock, tableNumber: 3 }),
+  );
+  await assertFails(
+    staff.doc('eateries/E1/table_locks/5').set({ ...lock, tableNumber: 201 }),
+  );
+  await assertFails(
+    db('other')
+      .doc('eateries/E1/table_locks/6')
+      .set({ ...lock, tableNumber: 6 }),
+  );
+  await assertSucceeds(staff.doc('eateries/E1/table_locks/3').delete());
 });
 
 test('POS: staff stock deductions work on admin-created records', async () => {

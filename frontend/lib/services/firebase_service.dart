@@ -7,6 +7,7 @@ import 'dart:math';
 import '../features/finance/data/finance_metrics.dart';
 import '../features/inventory/domain/services/order_stock_movement.dart';
 import '../features/inventory/domain/services/recipe_consumption.dart';
+import '../features/inventory/domain/services/unit_conversion.dart';
 import '../utils/order_query_key.dart';
 import '../utils/staff_utils.dart';
 import 'business_context_builder.dart';
@@ -174,19 +175,28 @@ class FirebaseService {
 
     if (current is FirebaseException) {
       final code = (current.code).toString().toLowerCase().trim();
-      if (code == 'unavailable' || code == 'deadline-exceeded') return true;
+      if (code == 'unavailable' ||
+          code == 'deadline-exceeded' ||
+          code == 'aborted' ||
+          code == 'failed-precondition') {
+        return true;
+      }
       final msg = (current.message ?? '').toLowerCase();
       if (msg.contains('unable to resolve host') ||
-          msg.contains('firestore.googleapis.com')) {
+          msg.contains('firestore.googleapis.com') ||
+          msg.contains('too much contention') ||
+          (msg.contains('transaction') && msg.contains('abort'))) {
         return true;
       }
     }
 
     final s = current.toString().toLowerCase();
-    return s.contains('unavailable') &&
+    return (s.contains('unavailable') &&
             (s.contains('unable to resolve host') ||
-                s.contains('firestore.googleapis.com')) ||
-        s.contains('deadline-exceeded');
+                s.contains('firestore.googleapis.com'))) ||
+        s.contains('deadline-exceeded') ||
+        s.contains('aborted') ||
+        s.contains('too much contention');
   }
 
   static Future<T> _withRetry<T>(Future<T> Function() op) async {
@@ -917,6 +927,93 @@ class FirebaseService {
     }
   }
 
+  static Future<Map<String, dynamic>> _ensureBatchPreparedItem({
+    required String eateryId,
+    required String recipeName,
+    required double unitCost,
+    String? existingItemId,
+  }) async {
+    final collection = _eaterySubcollection(eateryId, inventoryCollection);
+    final desiredName = '${recipeName.trim()} (Prepared)'.trim();
+    final cleanUnitCost = unitCost.isFinite && unitCost >= 0 ? unitCost : 0.0;
+    if (existingItemId != null && existingItemId.trim().isNotEmpty) {
+      final ref = collection.doc(existingItemId.trim());
+      final existing = await ref.get();
+      if (existing.exists) {
+        final current = existing.data() ?? <String, dynamic>{};
+        final currentStock = _asDouble(current['currentStock'], 0.0);
+        await ref.update({
+          'name': desiredName.isEmpty
+              ? (current['name'] ?? 'Prepared batch')
+              : desiredName,
+          'unit': 'serving',
+          'unitCost': cleanUnitCost,
+          'avgCost': cleanUnitCost,
+          'isActive': true,
+          'consumptionMode': 'direct',
+          'source': 'batch_prepared',
+          'isAutoCreated': current['isAutoCreated'] == true,
+          'createdBy': (current['createdBy'] ?? 'batch_recipe').toString(),
+          'eateryId': eateryId,
+          'updatedAt': FieldValue.serverTimestamp(),
+          // preserve stock
+          'currentStock': currentStock < 0 ? 0.0 : currentStock,
+        });
+        final updated = await ref.get();
+        return {'id': ref.id, ...?updated.data()};
+      }
+    }
+    // Try to find existing prepared item by name to avoid duplicates.
+    final normalized = desiredName.toLowerCase();
+    final existingAll = await collection.get();
+    for (final doc in existingAll.docs) {
+      final data = doc.data();
+      final sameName =
+          (data['name'] ?? '').toString().trim().toLowerCase() == normalized;
+      final sameSource =
+          (data['source'] ?? '').toString().trim() == 'batch_prepared';
+      if (sameName && sameSource) {
+        await doc.reference.update({
+          'unit': 'serving',
+          'unitCost': cleanUnitCost,
+          'avgCost': cleanUnitCost,
+          'isActive': true,
+          'consumptionMode': 'direct',
+          'source': 'batch_prepared',
+          'eateryId': eateryId,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        final updated = await doc.reference.get();
+        return {'id': doc.id, ...?updated.data(), 'linkedExisting': true};
+      }
+    }
+    final payload = <String, dynamic>{
+      'name': desiredName.isEmpty ? 'Prepared batch' : desiredName,
+      'category': 'Prepared',
+      'unit': 'serving',
+      'unitCost': cleanUnitCost,
+      'lastPurchaseCost': cleanUnitCost,
+      'avgCost': cleanUnitCost,
+      'currentStock': 0.0,
+      'minStock': 0.0,
+      'reorderPoint': 0.0,
+      'maxStock': 0.0,
+      'safetyStock': 0.0,
+      'isActive': true,
+      'consumptionMode': 'direct',
+      'source': 'batch_prepared',
+      'createdBy': 'batch_recipe',
+      'isAutoCreated': true,
+      'notes': 'Auto-managed prepared stock for batch cooking.',
+      'eateryId': eateryId,
+      'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    final ref = await collection.add(payload);
+    final doc = await ref.get();
+    return {'id': ref.id, ...?doc.data()};
+  }
+
   static Future<Map<String, dynamic>> createRecipe(
     Map<String, dynamic> recipeData,
   ) async {
@@ -924,6 +1021,22 @@ class FirebaseService {
       await _requireAdmin();
       final eateryId = await _requireCurrentEateryId();
       final data = RecipeConsumption.normalizeRecipe(recipeData);
+      final isBatch = RecipeConsumption.isBatchRecipe(data);
+      if (isBatch) {
+        final output = await _ensureBatchPreparedItem(
+          eateryId: eateryId,
+          recipeName: (data['name'] ?? 'Recipe').toString(),
+          unitCost: _asDouble(data['costPerServing'], 0.0),
+          existingItemId: (data['outputInventoryItemId'] ?? '').toString(),
+        );
+        data['outputInventoryItemId'] = (output['id'] ?? '').toString();
+        data['outputInventoryItemName'] = (output['name'] ?? '').toString();
+        data['isBatchCooked'] = true;
+        data['costingMode'] = 'byBatch';
+      } else {
+        data['isBatchCooked'] = false;
+        data['costingMode'] = 'perServing';
+      }
       data['eateryId'] = eateryId;
       data['createdAt'] = FieldValue.serverTimestamp();
       data['updatedAt'] = FieldValue.serverTimestamp();
@@ -944,9 +1057,32 @@ class FirebaseService {
     try {
       await _requireAdmin();
       final eateryId = await _requireCurrentEateryId();
-      final data = updates.containsKey('ingredients')
+      final data = updates.containsKey('ingredients') ||
+              updates.containsKey('costingMode') ||
+              updates.containsKey('estimatedServingsPerBatch')
           ? RecipeConsumption.normalizeRecipe(updates)
           : Map<String, dynamic>.from(updates);
+      final isBatch = RecipeConsumption.isBatchRecipe(data) ||
+          updates['isBatchCooked'] == true;
+      if (isBatch) {
+        final output = await _ensureBatchPreparedItem(
+          eateryId: eateryId,
+          recipeName: (data['name'] ?? updates['name'] ?? 'Recipe').toString(),
+          unitCost: _asDouble(data['costPerServing'], 0.0),
+          existingItemId: (data['outputInventoryItemId'] ??
+                  updates['outputInventoryItemId'] ??
+                  '')
+              .toString(),
+        );
+        data['outputInventoryItemId'] = (output['id'] ?? '').toString();
+        data['outputInventoryItemName'] = (output['name'] ?? '').toString();
+        data['isBatchCooked'] = true;
+        data['costingMode'] = 'byBatch';
+      } else if (updates.containsKey('isBatchCooked') ||
+          updates.containsKey('costingMode')) {
+        data['isBatchCooked'] = false;
+        data['costingMode'] = 'perServing';
+      }
       data['updatedAt'] = FieldValue.serverTimestamp();
       await _eaterySubcollection(eateryId, recipesCollection)
           .doc(recipeId)
@@ -1063,6 +1199,10 @@ class FirebaseService {
     try {
       await _requireAdmin();
       final eateryId = await _requireCurrentEateryId();
+      final recipe = await getRecipeById(recipeId);
+      final isBatch = recipe != null && RecipeConsumption.isBatchRecipe(recipe);
+      final outputInventoryItemId =
+          (recipe?['outputInventoryItemId'] ?? '').toString().trim();
       final linkedIds = menuItemIds.map((id) => id.trim()).toSet()
         ..removeWhere((id) => id.isEmpty);
       final existing = await _eaterySubcollection(eateryId, menuCollection)
@@ -1071,10 +1211,18 @@ class FirebaseService {
       final batch = _firestore.batch();
       for (final menuItemId in linkedIds) {
         final updates = <String, dynamic>{
-          'recipeId': recipeId,
-          'inventoryItemId': '',
           'updatedAt': FieldValue.serverTimestamp(),
         };
+        if (isBatch && outputInventoryItemId.isNotEmpty) {
+          // Batch-cooked POS items sell prepared stock only.
+          updates['recipeId'] = '';
+          updates['inventoryItemId'] = outputInventoryItemId;
+          updates['costingSource'] = 'batch_recipe';
+        } else {
+          updates['recipeId'] = recipeId;
+          updates['inventoryItemId'] = '';
+          updates['costingSource'] = 'recipe';
+        }
         if (recipeCostData != null) {
           if (recipeCostData['costPerServing'] != null) {
             updates['costPerServing'] = recipeCostData['costPerServing'];
@@ -1082,7 +1230,6 @@ class FirebaseService {
           if (recipeCostData['batchCost'] != null) {
             updates['batchCost'] = recipeCostData['batchCost'];
           }
-          updates['costingSource'] = 'recipe';
         }
         batch.update(
             _eaterySubcollection(eateryId, menuCollection).doc(menuItemId),
@@ -1102,6 +1249,263 @@ class FirebaseService {
       });
     } catch (e) {
       throw Exception('Failed to link recipe to menu items: $e');
+    }
+  }
+
+  static Future<Map<String, dynamic>> cookRecipeBatch({
+    required String recipeId,
+    required double servingsProduced,
+    String? performedBy,
+  }) async {
+    try {
+      await _requireAdmin();
+      final eateryId = await _requireCurrentEateryId();
+      if (servingsProduced <= 0) {
+        throw Exception('Servings produced must be greater than zero.');
+      }
+      final recipeRef =
+          _eaterySubcollection(eateryId, recipesCollection).doc(recipeId);
+      final inventoryCol = _eaterySubcollection(eateryId, inventoryCollection);
+      final movementsCol =
+          _eaterySubcollection(eateryId, stockMovementsCollection);
+      final actor = performedBy ?? _auth.currentUser?.uid ?? 'admin';
+
+      final result =
+          await _firestore.runTransaction<Map<String, dynamic>>((tx) async {
+        final recipeSnap = await tx.get(recipeRef);
+        if (!recipeSnap.exists) {
+          throw Exception('Recipe not found.');
+        }
+        final recipe = RecipeConsumption.normalizeRecipe({
+          'id': recipeSnap.id,
+          ...?recipeSnap.data(),
+        });
+        if (!RecipeConsumption.isBatchRecipe(recipe)) {
+          throw Exception('This recipe is not configured for batch cooking.');
+        }
+        final estimated = RecipeConsumption.recipeYield(recipe);
+        if (estimated <= 0)
+          throw Exception('Recipe has invalid estimated servings.');
+        final outputItemId =
+            (recipe['outputInventoryItemId'] ?? '').toString().trim();
+        if (outputItemId.isEmpty) {
+          throw Exception(
+              'Batch recipe has no prepared output inventory item. Save the recipe first.');
+        }
+        final outputRef = inventoryCol.doc(outputItemId);
+        final outputSnap = await tx.get(outputRef);
+        if (!outputSnap.exists) {
+          throw Exception(
+              'Prepared output inventory item not found. Save the recipe again.');
+        }
+
+        // Resolve ingredient inventory docs.
+        final ingredients = (recipe['ingredients'] as List?) ?? const [];
+        final ingredientRefs =
+            <String, DocumentReference<Map<String, dynamic>>>{};
+        final ingredientMeta = <Map<String, dynamic>>[];
+        for (final raw in ingredients) {
+          if (raw is! Map) continue;
+          final ing = Map<String, dynamic>.from(raw);
+          final invId = (ing['inventoryItemId'] ?? '').toString().trim();
+          final name = (ing['name'] ?? '').toString().trim();
+          if (invId.isEmpty && name.isEmpty) continue;
+          if (invId.isNotEmpty) ingredientRefs[invId] = inventoryCol.doc(invId);
+          ingredientMeta.add(ing);
+        }
+        // Read all referenced inventory items.
+        final invSnaps = <String, Map<String, dynamic>>{};
+        for (final entry in ingredientRefs.entries) {
+          final snap = await tx.get(entry.value);
+          if (snap.exists)
+            invSnaps[entry.key] = {'id': snap.id, ...?snap.data()};
+        }
+        // Fallback name lookup for ingredients without id (best-effort inside tx by preloaded map not possible; require id).
+        final scale = servingsProduced / estimated;
+        final deductions = <Map<String, dynamic>>[];
+        for (final ing in ingredientMeta) {
+          final invId = (ing['inventoryItemId'] ?? '').toString().trim();
+          final name = (ing['name'] ?? '').toString().trim();
+          final inv = invSnaps[invId];
+          if (inv == null) {
+            throw Exception(
+                'Missing inventory item for ingredient: ${name.isEmpty ? invId : name}');
+          }
+          final recipeUnit = (ing['unit'] ?? inv['unit'] ?? '').toString();
+          final inventoryUnit =
+              (inv['unit'] ?? inv['baseUnit'] ?? recipeUnit).toString();
+          final batchQty = _asDouble(ing['quantity'], 0.0);
+          final deductRecipeQty = batchQty * scale;
+          if (deductRecipeQty <= 0) continue;
+          double deductBase;
+          try {
+            deductBase = (recipeUnit.trim().isEmpty ||
+                    inventoryUnit.trim().isEmpty ||
+                    UnitConversion.normalizeUnit(recipeUnit) ==
+                        UnitConversion.normalizeUnit(inventoryUnit))
+                ? deductRecipeQty
+                : UnitConversion.convert(
+                    deductRecipeQty, recipeUnit, inventoryUnit);
+          } on UnitConversionException catch (e) {
+            throw Exception(
+                '${e.message} (${name.isEmpty ? 'ingredient' : name})');
+          }
+          final currentStock = _asDouble(inv['currentStock'], 0.0);
+          final nextStock = currentStock - deductBase;
+          if (nextStock < -0.000001) {
+            throw Exception(
+              'Insufficient stock for ${(inv['name'] ?? name).toString()} (need ${deductBase.toStringAsFixed(3)} $inventoryUnit, available ${currentStock.toStringAsFixed(3)} $inventoryUnit).',
+            );
+          }
+          deductions.add({
+            'id': invId,
+            'name': (inv['name'] ?? name).toString(),
+            'inventoryUnit': inventoryUnit,
+            'recipeUnit': recipeUnit,
+            'before': currentStock,
+            'after': nextStock < 0 ? 0.0 : nextStock,
+            'deductBase': deductBase,
+            'deductRecipeQty': deductRecipeQty,
+            'unitCost': _inventoryUnitCost(inv),
+          });
+        }
+
+        // Apply ingredient deductions + movements.
+        final ts = FieldValue.serverTimestamp();
+        final batchId =
+            'batch_${DateTime.now().millisecondsSinceEpoch}_$recipeId';
+        for (final d in deductions) {
+          final invId = d['id'] as String;
+          tx.update(inventoryCol.doc(invId), {
+            'currentStock': d['after'],
+            'updatedAt': ts,
+          });
+          final movementRef = movementsCol.doc('${batchId}_in_$invId');
+          tx.set(movementRef, {
+            'id': movementRef.id,
+            'eateryId': eateryId,
+            'itemId': invId,
+            'locationId': 'main',
+            'type': 'adjustDecrease',
+            'referenceType': 'adjustment',
+            'referenceId': batchId,
+            'qtyBeforeBase': d['before'],
+            'qtyAfterBase': d['after'],
+            'changeBase': -(d['deductBase'] as double),
+            'unitCostAtEvent': d['unitCost'],
+            'totalCostImpact':
+                -(d['deductBase'] as double) * (d['unitCost'] as double),
+            'performedBy': actor,
+            'reasonCode': 'batch_cook_ingredient_use',
+            'notes':
+                'Batch cook: ${(recipe['name'] ?? '').toString()} ($servingsProduced servings)',
+            'timestamp': ts,
+            'createdAt': ts,
+          });
+        }
+
+        // Update prepared output item.
+        final output = outputSnap.data() ?? <String, dynamic>{};
+        final outputBefore = _asDouble(output['currentStock'], 0.0);
+        final outputAfter = outputBefore + servingsProduced;
+        final totalIngredientCost = deductions.fold<double>(
+          0.0,
+          (sum, d) =>
+              sum + ((d['deductBase'] as double) * (d['unitCost'] as double)),
+        );
+        final producedUnitCost =
+            servingsProduced > 0 ? totalIngredientCost / servingsProduced : 0.0;
+        final existingAvg = _inventoryUnitCost(output);
+        final newAvg = outputAfter > 0
+            ? ((outputBefore * existingAvg) +
+                    (servingsProduced * producedUnitCost)) /
+                outputAfter
+            : producedUnitCost;
+        tx.update(outputRef, {
+          'currentStock': outputAfter,
+          'unitCost': newAvg,
+          'avgCost': newAvg,
+          'lastPurchaseCost': producedUnitCost,
+          'isActive': true,
+          'consumptionMode': 'direct',
+          'source': 'batch_prepared',
+          'updatedAt': ts,
+        });
+        final outMovementRef = movementsCol.doc('${batchId}_out_$outputItemId');
+        tx.set(outMovementRef, {
+          'id': outMovementRef.id,
+          'eateryId': eateryId,
+          'itemId': outputItemId,
+          'locationId': 'main',
+          'type': 'adjustIncrease',
+          'referenceType': 'adjustment',
+          'referenceId': batchId,
+          'qtyBeforeBase': outputBefore,
+          'qtyAfterBase': outputAfter,
+          'changeBase': servingsProduced,
+          'unitCostAtEvent': producedUnitCost,
+          'totalCostImpact': servingsProduced * producedUnitCost,
+          'performedBy': actor,
+          'reasonCode': 'batch_cook_output',
+          'notes':
+              'Batch cooked: ${(recipe['name'] ?? '').toString()} ($servingsProduced servings)',
+          'timestamp': ts,
+          'createdAt': ts,
+        });
+
+        // Update linked menu availability/costing for prepared-stock POS items.
+        final linkedMenuIds = (recipe['linkedMenuItemIds'] as List?)
+                ?.map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toList() ??
+            const <String>[];
+        for (final menuId in linkedMenuIds) {
+          final menuRef =
+              _eaterySubcollection(eateryId, menuCollection).doc(menuId);
+          tx.update(menuRef, {
+            'inventoryItemId': outputItemId,
+            'recipeId': recipeId,
+            'costingSource': 'batch_recipe',
+            'costPerServing': producedUnitCost,
+            'availableServings': outputAfter.floor(),
+            'isAvailable': outputAfter > 0,
+            'updatedAt': ts,
+          });
+        }
+
+        // Keep recipe's actual last cooked info.
+        tx.update(recipeRef, {
+          'lastCookedAt': ts,
+          'lastCookedServings': servingsProduced,
+          'lastCookedBatchId': batchId,
+          'lastCookedCostPerServing': producedUnitCost,
+          'outputInventoryItemId': outputItemId,
+          'updatedAt': ts,
+        });
+
+        return {
+          'batchId': batchId,
+          'servingsProduced': servingsProduced,
+          'estimatedServings': estimated,
+          'outputInventoryItemId': outputItemId,
+          'outputAfter': outputAfter,
+          'totalIngredientCost': totalIngredientCost,
+          'costPerServing': producedUnitCost,
+          'deductions': deductions
+              .map((d) => {
+                    'inventoryItemId': d['id'],
+                    'name': d['name'],
+                    'quantity': d['deductBase'],
+                    'unit': d['inventoryUnit'],
+                  })
+              .toList(),
+        };
+      });
+
+      BusinessContextBuilder.invalidate();
+      return result;
+    } catch (e) {
+      throw Exception('Failed to cook recipe batch: $e');
     }
   }
 
@@ -1225,7 +1629,6 @@ class FirebaseService {
           apiKey: "AIzaSyAv-5-Db8gu2D1hzBZoCSFwSbeKcmWxuJM",
           authDomain: "smart-eat-2eaf7.firebaseapp.com",
           projectId: "smart-eat-2eaf7",
-          storageBucket: "smart-eat-2eaf7.firebasestorage.app",
           messagingSenderId: "362576674400",
           appId: "1:362576674400:web:1ef49ac6e0d384f4eecd05",
           measurementId: "G-630LE42NK7",
@@ -1239,7 +1642,6 @@ class FirebaseService {
           apiKey: "AIzaSyAFb3IRH3lxjmhrp_0LPZRU5dyLWXq7KWM",
           authDomain: "smart-eat-2eaf7.firebaseapp.com",
           projectId: "smart-eat-2eaf7",
-          storageBucket: "smart-eat-2eaf7.firebasestorage.app",
           messagingSenderId: "362576674400",
           appId: "1:362576674400:android:f9965ac89a4b5557eecd05",
         ),
@@ -2285,10 +2687,183 @@ class FirebaseService {
   }
 
   // Order methods
+  static const String activeOrderStatus = 'preparing';
+
+  static const List<String> activeOrderStatuses = [
+    'preparing',
+    'pending',
+    'cooking',
+  ];
+
+  static String normalizeOrderStatus(String? status, {bool completed = false}) {
+    if (completed) return 'completed';
+    final s = (status ?? '').trim().toLowerCase();
+    if (s == 'completed') return 'completed';
+    if (activeOrderStatuses.contains(s)) return activeOrderStatus;
+    if (s == 'voided' || s == 'rejected' || s == 'cancelled') return s;
+    return activeOrderStatus;
+  }
+
+  static bool isActiveOrderStatus(String? status) {
+    final s = (status ?? '').trim().toLowerCase();
+    return activeOrderStatuses.contains(s);
+  }
+
+  static String orderStatusLabel(String? status) {
+    final s = (status ?? '').trim().toLowerCase();
+    if (isActiveOrderStatus(s)) return 'Preparing';
+    if (s.isEmpty) return 'Unknown';
+    return s[0].toUpperCase() + s.substring(1);
+  }
+
+  static int orderItemQuantity(dynamic raw) {
+    final qtyRaw = raw is Map ? raw['quantity'] : null;
+    final qty = qtyRaw is num
+        ? qtyRaw.toInt()
+        : int.tryParse((qtyRaw ?? '').toString()) ?? 0;
+    return qty > 0 ? qty : 1;
+  }
+
+  static int orderItemServedQty(dynamic raw) {
+    final servedRaw = raw is Map ? raw['servedQty'] : null;
+    final served = servedRaw is num
+        ? servedRaw.toInt()
+        : int.tryParse((servedRaw ?? '').toString()) ?? 0;
+    return served < 0 ? 0 : served;
+  }
+
+  static bool areOrderItemsPrepared(List<dynamic>? items) {
+    if (items == null || items.isEmpty) return false;
+    return items.every(
+      (item) => orderItemServedQty(item) >= orderItemQuantity(item),
+    );
+  }
+
+  static int? normalizeOrderTableNumber(dynamic value) {
+    final table = value is num ? value.toInt() : int.tryParse('$value'.trim());
+    if (table == null || table <= 0 || table > 500) return null;
+    return table;
+  }
+
+  static String tableNumberLabel(dynamic value) {
+    final table = normalizeOrderTableNumber(value);
+    return table == null ? 'Takeout' : 'Table $table';
+  }
+
+  static Set<int> occupiedTableNumbersFromOrders(
+      Iterable<Map<String, dynamic>> orders) {
+    final occupied = <int>{};
+    for (final order in orders) {
+      if (!isActiveOrderStatus((order['status'] ?? '').toString())) continue;
+      final table = normalizeOrderTableNumber(order['tableNumber']);
+      if (table != null) occupied.add(table);
+    }
+    return occupied;
+  }
+
+  static Set<int> occupiedTableNumbersFromLocks(
+      Iterable<Map<String, dynamic>> locks) {
+    final occupied = <int>{};
+    for (final lock in locks) {
+      final status = (lock['status'] ?? '').toString().trim().toLowerCase();
+      if (status == 'available') continue;
+      final table = normalizeOrderTableNumber(lock['tableNumber']);
+      if (table != null) occupied.add(table);
+    }
+    return occupied;
+  }
+
+  static String tableSessionStatus(Map<String, dynamic> lock) {
+    final status = (lock['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'merged') return 'merged';
+    final activeOrderId = (lock['activeOrderId'] ?? '').toString().trim();
+    final activeIds = ((lock['activeOrderIds'] as List?) ?? const [])
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (activeOrderId.isNotEmpty || activeIds.isNotEmpty) return 'occupied';
+    if (status == 'available') return 'available';
+    return 'awaiting_clear';
+  }
+
+  static bool isMergedTableLock(Map<String, dynamic> lock) {
+    final status = (lock['status'] ?? '').toString().trim().toLowerCase();
+    if (status == 'merged') return true;
+    final role = (lock['mergeRole'] ?? '').toString().trim().toLowerCase();
+    final merged = mergedTableNumbersFromLock(lock);
+    return role == 'anchor' && merged.length > 1;
+  }
+
+  static int? mergedIntoTableNumber(Map<String, dynamic> lock) {
+    return normalizeOrderTableNumber(lock['mergedIntoTable']);
+  }
+
+  static List<int> mergedTableNumbersFromLock(Map<String, dynamic> lock) {
+    final raw = (lock['mergedTableNumbers'] as List?) ?? const [];
+    final out = <int>{};
+    for (final v in raw) {
+      final n = normalizeOrderTableNumber(v);
+      if (n != null) out.add(n);
+    }
+    final self = normalizeOrderTableNumber(lock['tableNumber']);
+    if (self != null) out.add(self);
+    final anchor = mergedIntoTableNumber(lock);
+    if (anchor != null) out.add(anchor);
+    final list = out.toList()..sort();
+    return list;
+  }
+
+  static String tableLockDisplayLabel(Map<String, dynamic> lock) {
+    final table = normalizeOrderTableNumber(lock['tableNumber']);
+    final status = tableSessionStatus(lock);
+    final merged = mergedTableNumbersFromLock(lock);
+    if (status == 'merged') {
+      final anchor = mergedIntoTableNumber(lock) ?? table;
+      if (anchor != null && merged.length > 1) {
+        return 'Table $anchor (Merged: ${merged.join('-')})';
+      }
+      if (anchor != null) return 'Table $anchor (Merged)';
+    }
+    if (merged.length > 1 && table != null) {
+      final anchor = mergedIntoTableNumber(lock) ?? table;
+      return 'Table $anchor (Merged: ${merged.join('-')})';
+    }
+    return table == null ? 'Takeout' : 'Table $table';
+  }
+
+  static DocumentReference<Map<String, dynamic>> _tableLockRef(
+    String eateryId,
+    int tableNumber,
+  ) {
+    return _eaterySubcollection(eateryId, 'table_locks').doc('$tableNumber');
+  }
+
+  static List<Map<String, dynamic>> _normalizeOrderItemsForCreate(
+      List<dynamic> rawItems) {
+    return rawItems
+        .map((raw) {
+          if (raw is Map<String, dynamic>)
+            return Map<String, dynamic>.from(raw);
+          if (raw is Map) return Map<String, dynamic>.from(raw);
+          return <String, dynamic>{};
+        })
+        .where((item) => item.isNotEmpty)
+        .map((item) {
+          final qty = orderItemQuantity(item);
+          final served = orderItemServedQty(item);
+          return <String, dynamic>{
+            ...item,
+            'quantity': qty,
+            'servedQty': served.clamp(0, qty),
+          };
+        })
+        .toList();
+  }
+
   static Future<Map<String, dynamic>> createOrder(
     Map<String, dynamic> orderData, {
     String? orderId,
-    String status = 'pending',
+    String status = 'preparing',
   }) async {
     try {
       final eateryId = await _requireCurrentEateryId();
@@ -2299,20 +2874,13 @@ class FirebaseService {
           ? ordersRef.doc(orderId.trim())
           : ordersRef.doc();
 
-      final orderStatus =
-          status.trim().toLowerCase() == 'completed' ? 'completed' : 'pending';
+      final orderStatus = normalizeOrderStatus(status,
+          completed: status.trim().toLowerCase() == 'completed');
       final isCompleted = orderStatus == 'completed';
 
       final rawItems =
           (orderData['items'] as List?)?.cast<dynamic>() ?? const [];
-      final items = rawItems
-          .map((raw) {
-            if (raw is Map<String, dynamic>) return raw;
-            if (raw is Map) return Map<String, dynamic>.from(raw);
-            return <String, dynamic>{};
-          })
-          .where((item) => item.isNotEmpty)
-          .toList();
+      final items = _normalizeOrderItemsForCreate(rawItems);
       final totalAmount = (orderData['totalAmount'] as num?)?.toDouble() ?? 0.0;
 
       final currentUser = _auth.currentUser;
@@ -2338,10 +2906,30 @@ class FirebaseService {
           ? await _loadInventoryForDeduction(eateryId)
           : const <Map<String, dynamic>>[];
 
+      final requestedTable = normalizeOrderTableNumber(orderData['tableNumber']);
+
       final transactionResult = await _runTrackedTransaction(
         'create-order',
         (tx) async {
           final existingSnap = await tx.get(docRef);
+          var tableNumber = requestedTable;
+          DocumentReference<Map<String, dynamic>>? tableLockRef =
+              tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
+          DocumentSnapshot<Map<String, dynamic>>? tableLockSnap;
+          if (tableLockRef != null) {
+            tableLockSnap = await tx.get(tableLockRef);
+            final initialLock = tableLockSnap.data() ?? const <String, dynamic>{};
+            if (tableLockSnap.exists && tableSessionStatus(initialLock) == 'merged') {
+              final anchor = mergedIntoTableNumber(initialLock) ?? tableNumber;
+              if (anchor == null) {
+                throw Exception(
+                    'This table is merged but its main table could not be found. Please refresh.');
+              }
+              tableNumber = anchor;
+              tableLockRef = _tableLockRef(eateryId, anchor);
+              tableLockSnap = await tx.get(tableLockRef);
+            }
+          }
           final incomingDeductions = orderData['inventoryDeductions'];
           final decision = planCreateOrderIdempotency(
             documentExists: existingSnap.exists,
@@ -2358,6 +2946,9 @@ class FirebaseService {
               'existingOrder': decision.existingOrder,
             };
           }
+
+          // Allow multiple order records for the same occupied table (including while another
+          // order is still active/preparing). The table remains occupied until explicit clear.
 
           var lowStockItems = <Map<String, dynamic>>[];
           RecipeConsumptionPlan? plan;
@@ -2379,6 +2970,7 @@ class FirebaseService {
             ...orderData,
             'items': items,
             'eateryId': eateryId,
+            'tableNumber': tableNumber,
             'createdAt': FieldValue.serverTimestamp(),
             'status': orderStatus,
             'createdBy': createdByUid,
@@ -2393,6 +2985,43 @@ class FirebaseService {
           };
 
           tx.set(docRef, orderFields);
+          if (tableLockRef != null && tableNumber != null) {
+            final lockData = tableLockSnap?.data() ?? const <String, dynamic>{};
+            final existingActive = (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toSet();
+            if (existingActive.isNotEmpty) existingIds.add(existingActive);
+            if (isCompleted) {
+              existingIds.remove(docRef.id);
+            } else {
+              existingIds.add(docRef.id);
+            }
+            final nextActiveIds = existingIds.toList();
+            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            tx.set(
+              tableLockRef,
+              {
+                'eateryId': eateryId,
+                'tableNumber': tableNumber,
+                'status': nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied',
+                'activeOrderId': nextActiveId,
+                'activeOrderIds': nextActiveIds,
+                'currentOrderId': docRef.id,
+                'orderIds': FieldValue.arrayUnion([docRef.id]),
+                'occupiedBy': (lockData['occupiedBy'] ?? createdByUid).toString(),
+                'occupiedByName': (lockData['occupiedByName'] ?? createdByName).toString(),
+                'lastOrderStatus': isCompleted ? 'completed' : orderStatus,
+                'lastOrderTotal': totalAmount,
+                'updatedBy': createdByUid,
+                'updatedAt': FieldValue.serverTimestamp(),
+                if (tableLockSnap == null || !tableLockSnap.exists)
+                  'occupiedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true),
+            );
+          }
 
           return {'docRef': docRef, 'lowStockItems': lowStockItems};
         },
@@ -2463,6 +3092,320 @@ class FirebaseService {
     }
   }
 
+  static Future<Set<int>> getOccupiedTableNumbers() async {
+    final eateryId = await _requireCurrentEateryId();
+    final snap = await _withRetry(
+      () => _eaterySubcollection(eateryId, 'table_locks').get(),
+    );
+    return occupiedTableNumbersFromLocks(
+      snap.docs.map((d) => {'id': d.id, ...d.data()}).toList(),
+    );
+  }
+
+  static Stream<List<Map<String, dynamic>>> getTableLocksStream() async* {
+    final eateryId = await _requireCurrentEateryId();
+    if (eateryId.isEmpty) {
+      yield const <Map<String, dynamic>>[];
+      return;
+    }
+    yield* _eaterySubcollection(eateryId, 'table_locks')
+        .snapshots()
+        .map((snapshot) {
+      final locks = snapshot.docs
+          .map((doc) {
+            final data = <String, dynamic>{'id': doc.id, ...doc.data()};
+            data['tableNumber'] =
+                normalizeOrderTableNumber(data['tableNumber']) ??
+                    int.tryParse(doc.id);
+            return data;
+          })
+          .where((lock) => lock['tableNumber'] is int)
+          .toList();
+      locks.sort((a, b) =>
+          (a['tableNumber'] as int).compareTo(b['tableNumber'] as int));
+      return locks;
+    });
+  }
+
+  static Future<List<Map<String, dynamic>>> getOrdersByIds(
+      List<String> orderIds) async {
+    final eateryId = await _requireCurrentEateryId();
+    final ids = orderIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
+    if (ids.isEmpty) return const [];
+    final orders = <Map<String, dynamic>>[];
+    for (var i = 0; i < ids.length; i += 10) {
+      final chunk = ids.sublist(i, i + 10 > ids.length ? ids.length : i + 10);
+      final snap = await _withRetry(
+        () => _eaterySubcollection(eateryId, ordersCollection)
+            .where(FieldPath.documentId, whereIn: chunk)
+            .get(),
+      );
+      orders.addAll(snap.docs.map((doc) => {'id': doc.id, ...doc.data()}));
+    }
+    return orders;
+  }
+
+  static Future<void> clearTable(int tableNumber) async {
+    final viewerProfile = await _requireCurrentUserProfile();
+    final role = (viewerProfile['role'] ?? '').toString().trim().toLowerCase();
+    final dynamic isAdminRaw = viewerProfile['isAdmin'];
+    final bool isAdmin = isAdminRaw == true ||
+        isAdminRaw == 1 ||
+        (isAdminRaw is String && isAdminRaw.toLowerCase().trim() == 'true') ||
+        StaffShiftGate.isPrivilegedRole(role);
+    final bool approved = viewerProfile['approved'] != false;
+    if (!(isAdmin ||
+        (approved &&
+            (StaffShiftGate.isStaffRole(role) ||
+                StaffShiftGate.isPrivilegedRole(role))))) {
+      throw Exception('Access denied');
+    }
+    final eateryId = await _requireCurrentEateryId();
+    final normalized = normalizeOrderTableNumber(tableNumber);
+    if (normalized == null) {
+      throw Exception('Invalid table number');
+    }
+    await StaffShiftGate.requireOpenShiftForStaff(
+      db: _firestore,
+      eateryId: eateryId,
+      uid: _auth.currentUser?.uid ?? '',
+      role: (viewerProfile['role'] ?? '').toString(),
+    );
+
+    final lockRef = _tableLockRef(eateryId, normalized);
+    await _runTrackedTransaction(
+      'clear-table',
+      (tx) async {
+        final lockSnap = await tx.get(lockRef);
+        if (!lockSnap.exists) return {'ok': true};
+        final lock = lockSnap.data() ?? const <String, dynamic>{};
+
+        final groupTables = <int>{normalized};
+        for (final n in mergedTableNumbersFromLock(lock)) {
+          groupTables.add(n);
+        }
+        final mergedInto = mergedIntoTableNumber(lock);
+        if (mergedInto != null) {
+          groupTables.add(mergedInto);
+          final anchorSnap = await tx.get(_tableLockRef(eateryId, mergedInto));
+          if (anchorSnap.exists) {
+            final anchorLock = anchorSnap.data() ?? const <String, dynamic>{};
+            for (final n in mergedTableNumbersFromLock(anchorLock)) {
+              groupTables.add(n);
+            }
+          }
+        }
+
+        final lockSnaps = <int, DocumentSnapshot<Map<String, dynamic>>>{};
+        for (final t in groupTables) {
+          lockSnaps[t] = await tx.get(_tableLockRef(eateryId, t));
+        }
+
+        final activeIds = <String>{};
+        for (final entry in lockSnaps.entries) {
+          final snap = entry.value;
+          if (!snap.exists) continue;
+          final data = snap.data() ?? const <String, dynamic>{};
+          final activeOrderId = (data['activeOrderId'] ?? '').toString().trim();
+          if (activeOrderId.isNotEmpty) activeIds.add(activeOrderId);
+          for (final raw in ((data['activeOrderIds'] as List?) ?? const [])) {
+            final id = raw.toString().trim();
+            if (id.isNotEmpty) activeIds.add(id);
+          }
+        }
+        for (final id in activeIds) {
+          final orderSnap = await tx.get(
+            _eaterySubcollection(eateryId, ordersCollection).doc(id),
+          );
+          final status = (orderSnap.data()?['status'] ?? '').toString().trim();
+          if (isActiveOrderStatus(status)) {
+            throw Exception(
+                'Table $normalized has incomplete orders. Complete or void them before clearing the table.');
+          }
+        }
+
+        for (final entry in lockSnaps.entries) {
+          if (entry.value.exists) {
+            tx.delete(entry.value.reference);
+          }
+        }
+        // Also delete requested lock ref if it wasn't in map for any reason.
+        if (!lockSnaps.containsKey(normalized) && lockSnap.exists) {
+          tx.delete(lockRef);
+        }
+        return {'ok': true};
+      },
+      eateryId: eateryId,
+    );
+  }
+
+  static Future<void> mergeTables({
+    required int anchorTable,
+    required List<int> memberTables,
+  }) async {
+    final viewerProfile = await _requireCurrentUserProfile();
+    final role = (viewerProfile['role'] ?? '').toString().trim().toLowerCase();
+    final dynamic isAdminRaw = viewerProfile['isAdmin'];
+    final bool isAdmin = isAdminRaw == true ||
+        isAdminRaw == 1 ||
+        (isAdminRaw is String && isAdminRaw.toLowerCase().trim() == 'true') ||
+        StaffShiftGate.isPrivilegedRole(role);
+    final bool approved = viewerProfile['approved'] != false;
+    if (!(isAdmin ||
+        (approved &&
+            (StaffShiftGate.isStaffRole(role) ||
+                StaffShiftGate.isPrivilegedRole(role))))) {
+      throw Exception('Access denied');
+    }
+
+    final eateryId = await _requireCurrentEateryId();
+    final anchor = normalizeOrderTableNumber(anchorTable);
+    if (anchor == null) throw Exception('Invalid anchor table');
+    final members = <int>{};
+    for (final t in memberTables) {
+      final n = normalizeOrderTableNumber(t);
+      if (n == null) throw Exception('Invalid table number');
+      if (n == anchor) throw Exception('Anchor table cannot be merged into itself');
+      members.add(n);
+    }
+    if (members.isEmpty) throw Exception('Select at least one table to merge');
+    final allTables = <int>{anchor, ...members}.toList()..sort();
+
+    await StaffShiftGate.requireOpenShiftForStaff(
+      db: _firestore,
+      eateryId: eateryId,
+      uid: _auth.currentUser?.uid ?? '',
+      role: (viewerProfile['role'] ?? '').toString(),
+    );
+    final uid = _auth.currentUser?.uid ?? '';
+    final createdByName = [
+      (viewerProfile['name'] ?? '').toString().trim(),
+      '${(viewerProfile['firstName'] ?? '').toString().trim()} ${(viewerProfile['lastName'] ?? '').toString().trim()}'.trim(),
+      (viewerProfile['displayName'] ?? '').toString().trim(),
+      (viewerProfile['email'] ?? '').toString().trim(),
+    ].firstWhere((v) => v.isNotEmpty, orElse: () => 'Unknown');
+
+    await _runTrackedTransaction(
+      'merge-tables',
+      (tx) async {
+        final snaps = <int, DocumentSnapshot<Map<String, dynamic>>>{};
+        for (final t in allTables) {
+          snaps[t] = await tx.get(_tableLockRef(eateryId, t));
+        }
+        final anchorSnap = snaps[anchor]!;
+        final anchorLock = anchorSnap.data() ?? const <String, dynamic>{};
+        if (anchorSnap.exists && tableSessionStatus(anchorLock) == 'merged') {
+          final into = mergedIntoTableNumber(anchorLock);
+          if (into != null && into != anchor) {
+            throw Exception('Table $anchor is already merged into Table $into');
+          }
+          throw Exception('Table $anchor is already merged');
+        }
+
+        if (anchorSnap.exists && isMergedTableLock(anchorLock)) {
+          throw Exception('Table $anchor is already part of a merged group. Clear it first.');
+        }
+
+        for (final m in members) {
+          final snap = snaps[m]!;
+          if (!snap.exists) continue;
+          final lock = snap.data() ?? const <String, dynamic>{};
+          final status = tableSessionStatus(lock);
+          if (status == 'merged' || isMergedTableLock(lock)) {
+            final into = mergedIntoTableNumber(lock) ?? m;
+            throw Exception('Table $m is already merged into Table $into');
+          }
+          if (status != 'available') {
+            throw Exception('Table $m must be cleared before merging.');
+          }
+          final activeIds = <String>{};
+          final activeOrderId = (lock['activeOrderId'] ?? '').toString().trim();
+          if (activeOrderId.isNotEmpty) activeIds.add(activeOrderId);
+          for (final raw in ((lock['activeOrderIds'] as List?) ?? const [])) {
+            final id = raw.toString().trim();
+            if (id.isNotEmpty) activeIds.add(id);
+          }
+          for (final id in activeIds) {
+            final orderSnap = await tx.get(
+              _eaterySubcollection(eateryId, ordersCollection).doc(id),
+            );
+            final st = (orderSnap.data()?['status'] ?? '').toString().trim();
+            if (isActiveOrderStatus(st)) {
+              throw Exception(
+                  'Table $m has incomplete orders. Complete or void them before merging.');
+            }
+          }
+        }
+
+        final existingActive = (anchorLock['activeOrderId'] ?? '').toString().trim();
+        final existingIds = ((anchorLock['activeOrderIds'] as List?) ?? const [])
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        if (existingActive.isNotEmpty) existingIds.add(existingActive);
+        final nextActiveIds = existingIds.toList();
+        final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+        final anchorStatus = nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied';
+
+        tx.set(
+          _tableLockRef(eateryId, anchor),
+          {
+            'eateryId': eateryId,
+            'tableNumber': anchor,
+            'status': anchorStatus,
+            'activeOrderId': nextActiveId,
+            'activeOrderIds': nextActiveIds,
+            'currentOrderId': (anchorLock['currentOrderId'] ?? '').toString(),
+            'orderIds': (anchorLock['orderIds'] as List?) ?? const <String>[],
+            'occupiedBy': (anchorLock['occupiedBy'] ?? uid).toString(),
+            'occupiedByName': (anchorLock['occupiedByName'] ?? createdByName).toString(),
+            'lastOrderStatus': (anchorLock['lastOrderStatus'] ?? (anchorStatus == 'occupied' ? 'preparing' : 'merged')).toString(),
+            'lastOrderTotal': (anchorLock['lastOrderTotal'] as num?)?.toDouble() ?? 0.0,
+            'updatedBy': uid,
+            'updatedAt': FieldValue.serverTimestamp(),
+            if (!anchorSnap.exists) 'occupiedAt': FieldValue.serverTimestamp(),
+            'mergeRole': 'anchor',
+            'mergedIntoTable': anchor,
+            'mergedTableNumbers': allTables,
+          },
+          SetOptions(merge: true),
+        );
+
+        for (final m in members) {
+          tx.set(
+            _tableLockRef(eateryId, m),
+            {
+              'eateryId': eateryId,
+              'tableNumber': m,
+              'status': 'merged',
+              'activeOrderId': '',
+              'activeOrderIds': const <String>[],
+              'currentOrderId': '',
+              'orderIds': const <String>[],
+              'occupiedBy': uid,
+              'occupiedByName': createdByName,
+              'lastOrderStatus': 'merged',
+              'lastOrderTotal': 0.0,
+              'updatedBy': uid,
+              'updatedAt': FieldValue.serverTimestamp(),
+              'occupiedAt': FieldValue.serverTimestamp(),
+              'mergeRole': 'member',
+              'mergedIntoTable': anchor,
+              'mergedTableNumbers': allTables,
+            },
+            SetOptions(merge: true),
+          );
+        }
+        return {'ok': true};
+      },
+      eateryId: eateryId,
+    );
+  }
+
   static Future<List<Map<String, dynamic>>> getPendingOrders(
       {int limit = 20}) async {
     try {
@@ -2470,29 +3413,26 @@ class FirebaseService {
       if (limit <= 0) return const [];
 
       // Single-field query: ordering by `status` + `createdAt` needs a
-      // composite index that is not provisioned, so run the equality query
-      // only and sort on the client.
+      // composite index that is not provisioned, so query active statuses and
+      // sort/limit on the client.
       final querySnapshot = await _withRetry(
         () => _eaterySubcollection(eateryId, ordersCollection)
-            .where('status', isEqualTo: 'pending')
+            .where('status', whereIn: activeOrderStatuses)
             .get(),
       );
 
-      final orders = querySnapshot.docs.map((doc) {
-        final Map<String, dynamic> result = {'id': doc.id};
-        result.addAll(doc.data());
-        return result;
-      }).toList();
-
-      DateTime? parseCreatedAt(dynamic createdAt) {
-        if (createdAt is Timestamp) return createdAt.toDate();
-        if (createdAt is DateTime) return createdAt;
-        return DateTime.tryParse(createdAt?.toString() ?? '');
-      }
+      final orders = querySnapshot.docs
+          .map((doc) {
+            final Map<String, dynamic> result = {'id': doc.id};
+            result.addAll(doc.data());
+            return result;
+          })
+          .where((o) => isActiveOrderStatus((o['status'] ?? '').toString()))
+          .toList();
 
       orders.sort((a, b) {
-        final aDate = parseCreatedAt(a['createdAt']);
-        final bDate = parseCreatedAt(b['createdAt']);
+        final aDate = _parseOrderCreatedAt(a['createdAt']);
+        final bDate = _parseOrderCreatedAt(b['createdAt']);
         if (aDate == null && bDate == null) return 0;
         if (aDate == null) return 1;
         if (bDate == null) return -1;
@@ -2506,6 +3446,38 @@ class FirebaseService {
     } catch (e) {
       throw Exception('Failed to fetch pending orders: $e');
     }
+  }
+
+  static Stream<List<Map<String, dynamic>>> getPendingOrdersStream({
+    int limit = 20,
+  }) async* {
+    final eateryId = await _requireCurrentEateryId();
+    if (eateryId.isEmpty || limit <= 0) {
+      yield const <Map<String, dynamic>>[];
+      return;
+    }
+
+    yield* _eaterySubcollection(eateryId, ordersCollection)
+        .where('status', whereIn: activeOrderStatuses)
+        .snapshots()
+        .map((snapshot) {
+      final orders = _orderMapsFromSnapshot(snapshot)
+          .where((order) =>
+              isActiveOrderStatus((order['status'] ?? '').toString()))
+          .toList();
+
+      orders.sort((a, b) {
+        final aDate = _parseOrderCreatedAt(a['createdAt']);
+        final bDate = _parseOrderCreatedAt(b['createdAt']);
+        if (aDate == null && bDate == null) return 0;
+        if (aDate == null) return 1;
+        if (bDate == null) return -1;
+        return bDate.compareTo(aDate);
+      });
+
+      if (orders.length > limit) return orders.take(limit).toList();
+      return orders;
+    });
   }
 
   static Future<Map<String, dynamic>> addItemsToPendingOrder(
@@ -2576,10 +3548,11 @@ class FirebaseService {
 
           final status =
               (order['status'] ?? '').toString().trim().toLowerCase();
-          if (status != 'pending') {
+          if (!isActiveOrderStatus(status)) {
             throw FirebaseException(
               plugin: 'cloud_firestore',
-              message: 'Only pending orders can be updated (status: $status)',
+              message:
+                  'Only active (cooking/pending) orders can be updated (status: $status)',
             );
           }
 
@@ -2631,10 +3604,15 @@ class FirebaseService {
               final existingQty = existingQtyRaw is num
                   ? existingQtyRaw.toInt()
                   : int.tryParse((existingQtyRaw ?? '').toString()) ?? 0;
+              final existingServedRaw = existingLine['servedQty'];
+              final existingServed = existingServedRaw is num
+                  ? existingServedRaw.toInt()
+                  : int.tryParse((existingServedRaw ?? '').toString()) ?? 0;
               final nextQty = existingQty + qty;
               existingLine['quantity'] = nextQty;
               existingLine['price'] = price;
               existingLine['subtotal'] = price * nextQty;
+              existingLine['servedQty'] = existingServed.clamp(0, nextQty);
               if ((it['name'] ?? '').toString().trim().isNotEmpty) {
                 existingLine['name'] = it['name'];
               }
@@ -2647,11 +3625,14 @@ class FirebaseService {
                 'quantity': qty,
                 'price': price,
                 'subtotal': price * qty,
+                'servedQty': 0,
               };
             }
           }
 
-          final mergedItems = byMenuId.values.toList();
+          final mergedItems = _normalizeOrderItemsForCreate(
+            byMenuId.values.toList(),
+          );
           mergedItems.sort((a, b) {
             final an = (a['name'] ?? '').toString().toLowerCase();
             final bn = (b['name'] ?? '').toString().toLowerCase();
@@ -2702,6 +3683,150 @@ class FirebaseService {
     }
   }
 
+  static Future<Map<String, dynamic>> setOrderItemPrepared(
+    String orderId,
+    int itemIndex, {
+    required bool prepared,
+  }) async {
+    final viewerProfile = await _requireStaffOrAdmin();
+    final eateryId = await _requireCurrentEateryId();
+    await StaffShiftGate.requireOpenShiftForStaff(
+      db: _firestore,
+      eateryId: eateryId,
+      uid: _auth.currentUser?.uid ?? '',
+      role: (viewerProfile['role'] ?? '').toString(),
+    );
+    try {
+      final orderRef =
+          _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
+      final result = await _runTrackedTransaction(
+        'set-order-item-prepared',
+        (tx) async {
+          final snap = await tx.get(orderRef);
+          if (!snap.exists) {
+            throw Exception('Order not found');
+          }
+          final order = snap.data() ?? <String, dynamic>{};
+          final orderEateryId = (order['eateryId'] ?? '').toString().trim();
+          if (orderEateryId.isEmpty || orderEateryId != eateryId) {
+            throw Exception('Access denied');
+          }
+          final status =
+              (order['status'] ?? '').toString().trim().toLowerCase();
+          if (!isActiveOrderStatus(status)) {
+            throw Exception('Only preparing orders can be updated');
+          }
+
+          final rawItems =
+              (order['items'] as List?)?.cast<dynamic>() ?? const [];
+          if (itemIndex < 0 || itemIndex >= rawItems.length) {
+            throw Exception('Order item not found');
+          }
+          final items = _normalizeOrderItemsForCreate(rawItems);
+          if (itemIndex >= items.length) {
+            throw Exception('Order item not found');
+          }
+          final qty = orderItemQuantity(items[itemIndex]);
+          items[itemIndex] = {
+            ...items[itemIndex],
+            'servedQty': prepared ? qty : 0,
+          };
+          tx.update(orderRef, {
+            'items': items,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          return {
+            'id': orderRef.id,
+            'items': items,
+            'allPrepared': areOrderItemsPrepared(items),
+          };
+        },
+        eateryId: eateryId,
+      );
+      return Map<String, dynamic>.from(result as Map<String, dynamic>);
+    } on FirebaseException catch (e) {
+      throw e;
+    } catch (e) {
+      throw Exception('Failed to update order item: $e');
+    }
+  }
+
+  static Future<Map<String, dynamic>> setOrderItemsPrepared(
+    String orderId,
+    List<int> itemIndexes, {
+    required bool prepared,
+  }) async {
+    final indexes = itemIndexes.toSet().where((i) => i >= 0).toList()..sort();
+    if (indexes.isEmpty) {
+      return {
+        'id': orderId,
+        'items': const <Map<String, dynamic>>[],
+        'allPrepared': false,
+      };
+    }
+
+    final viewerProfile = await _requireStaffOrAdmin();
+    final eateryId = await _requireCurrentEateryId();
+    await StaffShiftGate.requireOpenShiftForStaff(
+      db: _firestore,
+      eateryId: eateryId,
+      uid: _auth.currentUser?.uid ?? '',
+      role: (viewerProfile['role'] ?? '').toString(),
+    );
+    try {
+      final orderRef =
+          _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
+      final result = await _runTrackedTransaction(
+        'set-order-items-prepared',
+        (tx) async {
+          final snap = await tx.get(orderRef);
+          if (!snap.exists) {
+            throw Exception('Order not found');
+          }
+          final order = snap.data() ?? <String, dynamic>{};
+          final orderEateryId = (order['eateryId'] ?? '').toString().trim();
+          if (orderEateryId.isEmpty || orderEateryId != eateryId) {
+            throw Exception('Access denied');
+          }
+          final status =
+              (order['status'] ?? '').toString().trim().toLowerCase();
+          if (!isActiveOrderStatus(status)) {
+            throw Exception('Only preparing orders can be updated');
+          }
+
+          final rawItems =
+              (order['items'] as List?)?.cast<dynamic>() ?? const [];
+          final items = _normalizeOrderItemsForCreate(rawItems);
+          for (final index in indexes) {
+            if (index >= items.length) {
+              throw Exception('Order item not found');
+            }
+            final qty = orderItemQuantity(items[index]);
+            items[index] = {
+              ...items[index],
+              'servedQty': prepared ? qty : 0,
+            };
+          }
+          tx.update(orderRef, {
+            'items': items,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          return {
+            'id': orderRef.id,
+            'items': items,
+            'allPrepared': areOrderItemsPrepared(items),
+          };
+        },
+        eateryId: eateryId,
+      );
+      return Map<String, dynamic>.from(result as Map<String, dynamic>);
+    } on FirebaseException catch (e) {
+      throw e;
+    } catch (e) {
+      throw Exception('Failed to update order items: $e');
+    }
+  }
+
   static Future<Map<String, dynamic>> completeOrder(
     String orderId, {
     String? paymentMethod,
@@ -2746,6 +3871,44 @@ class FirebaseService {
           if (orderEateryId.isEmpty || orderEateryId != eateryId) {
             throw Exception('Access denied');
           }
+          final tableNumber = normalizeOrderTableNumber(order['tableNumber']);
+          final tableLockRef =
+              tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
+          final tableLockSnap =
+              tableLockRef == null ? null : await tx.get(tableLockRef);
+          void markTableAwaitingClear() {
+            if (tableLockRef == null ||
+                tableLockSnap == null ||
+                !tableLockSnap.exists) {
+              return;
+            }
+            final lockData = tableLockSnap.data() ?? const <String, dynamic>{};
+            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toSet();
+            if (activeOrderId.isNotEmpty) existingIds.add(activeOrderId);
+            existingIds.remove(orderId);
+            final nextActiveIds = existingIds.toList();
+            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            tx.set(
+              tableLockRef,
+              {
+                'eateryId': eateryId,
+                'tableNumber': tableNumber,
+                'status': nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied',
+                'activeOrderId': nextActiveId,
+                'activeOrderIds': nextActiveIds,
+                'currentOrderId': orderId,
+                'orderIds': FieldValue.arrayUnion([orderId]),
+                'lastOrderStatus': 'completed',
+                'updatedBy': _auth.currentUser?.uid ?? '',
+                'updatedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true),
+            );
+          }
 
           final status =
               (order['status'] ?? '').toString().trim().toLowerCase();
@@ -2758,6 +3921,19 @@ class FirebaseService {
           }
           if (status == 'rejected') {
             return {'ok': true, 'status': 'rejected'};
+          }
+          if (!isActiveOrderStatus(status)) {
+            throw Exception('Only preparing orders can be completed');
+          }
+
+          final rawItems =
+              (order['items'] as List?)?.cast<dynamic>() ?? const [];
+          final items = _normalizeOrderItemsForCreate(rawItems);
+          if (items.isEmpty) {
+            throw Exception('Invalid order payload');
+          }
+          if (!areOrderItemsPrepared(items)) {
+            throw Exception('Mark all items as prepared before completing');
           }
 
           final deductedRaw = order['inventoryDeducted'];
@@ -2774,10 +3950,12 @@ class FirebaseService {
                 'completedAt': FieldValue.serverTimestamp(),
                 'updatedAt': FieldValue.serverTimestamp(),
                 'inventoryDeducted': true,
+                'items': items,
                 ...paymentFields,
               },
               SetOptions(merge: true),
             );
+            markTableAwaitingClear();
             return {
               'ok': true,
               'status': 'completed',
@@ -2785,20 +3963,6 @@ class FirebaseService {
               'orderTotal': order['totalAmount'] ?? 0,
             };
           }
-
-          final rawItems =
-              (order['items'] as List?)?.cast<dynamic>() ?? const [];
-          if (rawItems.isEmpty) {
-            throw Exception('Invalid order payload');
-          }
-          final items = rawItems
-              .map((raw) {
-                if (raw is Map<String, dynamic>) return raw;
-                if (raw is Map) return Map<String, dynamic>.from(raw);
-                return <String, dynamic>{};
-              })
-              .where((item) => item.isNotEmpty)
-              .toList();
 
           final deduction = await _applyOrderDeduction(
             tx: tx,
@@ -2818,10 +3982,12 @@ class FirebaseService {
               'inventoryDeducted': true,
               'inventoryDeductions': deduction.plan.toJsonLines(),
               'inventoryPerServing': deduction.plan.perServingByMenuId,
+              'items': items,
               ...paymentFields,
             },
             SetOptions(merge: true),
           );
+          markTableAwaitingClear();
 
           return {
             'ok': true,
@@ -2839,21 +4005,24 @@ class FirebaseService {
             ? (result['orderTotal'] as num).toDouble()
             : 0.0;
         final shortId = orderId.length > 6 ? orderId.substring(0, 6) : orderId;
-        await NotificationService().persistFeedNotification(
-          title: 'Order completed',
-          body: 'Order #$shortId was completed (₱${total.toStringAsFixed(2)}).',
-          type: 'order_completed',
-          source: 'orders',
-          audience: 'admin',
-          dedupeKey: 'order_completed_$orderId',
-          preserveReadState: true,
-          data: <String, dynamic>{
-            'orderId': orderId,
-            'total': total,
-            'target': 'orders',
-            'route': 'orders',
-            'ignoreKey': 'order_completed',
-          },
+        unawaited(
+          NotificationService().persistFeedNotification(
+            title: 'Order completed',
+            body:
+                'Order #$shortId was completed (₱${total.toStringAsFixed(2)}).',
+            type: 'order_completed',
+            source: 'orders',
+            audience: 'admin',
+            dedupeKey: 'order_completed_$orderId',
+            preserveReadState: true,
+            data: <String, dynamic>{
+              'orderId': orderId,
+              'total': total,
+              'target': 'orders',
+              'route': 'orders',
+              'ignoreKey': 'order_completed',
+            },
+          ).then((_) {}, onError: (_) {}),
         );
       }
 
@@ -2897,24 +4066,87 @@ class FirebaseService {
     try {
       await _requireAdmin();
       final eateryId = await _requireCurrentEateryId();
+      final uid = _auth.currentUser?.uid ?? '';
       final orderRef =
           _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
-      final snap = await orderRef.get();
-      if (!snap.exists) {
-        throw Exception('Order not found');
-      }
-      final currentStatus =
-          (snap.data()?['status'] ?? '').toString().trim().toLowerCase();
-      await orderRef.set({
-        'status': 'pending',
-        'rejectReason': '',
-        if (currentStatus == 'rejected' || currentStatus == 'voided')
-          'inventoryDeducted': false,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+
+      await _runTrackedTransaction(
+        'restore-order',
+        (tx) async {
+          final snap = await tx.get(orderRef);
+          if (!snap.exists) {
+            throw Exception('Order not found');
+          }
+          final data = snap.data() ?? <String, dynamic>{};
+          final currentStatus =
+              (data['status'] ?? '').toString().trim().toLowerCase();
+          final tableNumber = normalizeOrderTableNumber(data['tableNumber']);
+          final tableLockRef =
+              tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
+          DocumentSnapshot<Map<String, dynamic>>? lockSnap;
+          List<String> existingActiveIds = const [];
+          if (tableLockRef != null) {
+            lockSnap = await tx.get(tableLockRef);
+            final lockData = lockSnap.data() ?? const <String, dynamic>{};
+            final candidateIds = <String>{};
+            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
+            if (activeOrderId.isNotEmpty) candidateIds.add(activeOrderId);
+            for (final raw in ((lockData['activeOrderIds'] as List?) ?? const [])) {
+              final id = raw.toString().trim();
+              if (id.isNotEmpty) candidateIds.add(id);
+            }
+            final confirmedActiveIds = <String>{};
+            for (final id in candidateIds) {
+              if (id == orderId) continue;
+              final snapOrder = await tx.get(
+                _eaterySubcollection(eateryId, ordersCollection).doc(id),
+              );
+              final st = (snapOrder.data()?['status'] ?? '').toString().trim();
+              if (isActiveOrderStatus(st)) confirmedActiveIds.add(id);
+            }
+            existingActiveIds = confirmedActiveIds.toList();
+          }
+
+          tx.set(
+              orderRef,
+              {
+                'status': activeOrderStatus,
+                'rejectReason': '',
+                if (currentStatus == 'rejected' || currentStatus == 'voided')
+                  'inventoryDeducted': false,
+                'updatedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true));
+
+          if (tableLockRef != null && tableNumber != null) {
+            final nextActiveIds = <String>{...existingActiveIds, orderId}.toList();
+            tx.set(
+              tableLockRef,
+              {
+                'eateryId': eateryId,
+                'tableNumber': tableNumber,
+                'status': 'occupied',
+                'activeOrderId': orderId,
+                'activeOrderIds': nextActiveIds,
+                'currentOrderId': orderId,
+                'orderIds': FieldValue.arrayUnion([orderId]),
+                'lastOrderStatus': activeOrderStatus,
+                'updatedBy': uid,
+                'updatedAt': FieldValue.serverTimestamp(),
+                if (lockSnap == null || !lockSnap.exists)
+                  'occupiedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true),
+            );
+          }
+        },
+        eateryId: eateryId,
+      );
       BusinessContextBuilder.invalidate();
     } catch (e) {
-      throw Exception('Failed to restore order: $e');
+      final msg =
+          e is Exception ? e.toString().replaceFirst('Exception: ', '') : '$e';
+      throw Exception(msg.isEmpty ? 'Failed to restore order' : msg);
     }
   }
 
@@ -2934,8 +4166,8 @@ class FirebaseService {
       final data = snap.data() ?? <String, dynamic>{};
 
       final status = (data['status'] ?? '').toString().trim().toLowerCase();
-      if (status != 'pending') {
-        throw Exception('Only pending orders can be voided');
+      if (!isActiveOrderStatus(status)) {
+        throw Exception('Only preparing orders can be voided');
       }
 
       final uid = _auth.currentUser?.uid ?? '';
@@ -2951,9 +4183,17 @@ class FirebaseService {
           : <Map<String, dynamic>>[];
       final shouldRestore = snapshot.isNotEmpty || marker != false;
 
+      final tableNumber = normalizeOrderTableNumber(data['tableNumber']);
+      final tableLockRef =
+          tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
+
       await _runTrackedTransaction(
         'void-order',
         (tx) async {
+          DocumentSnapshot<Map<String, dynamic>>? tableLockSnap;
+          if (tableLockRef != null) {
+            tableLockSnap = await tx.get(tableLockRef);
+          }
           if (shouldRestore) {
             if (snapshot.isNotEmpty) {
               final restoreByInventoryId = <String, double>{};
@@ -3147,6 +4387,37 @@ class FirebaseService {
                 'updatedAt': FieldValue.serverTimestamp(),
               },
               SetOptions(merge: true));
+
+          if (tableLockRef != null &&
+              tableLockSnap != null &&
+              tableLockSnap.exists) {
+            final lockData = tableLockSnap.data() ?? const <String, dynamic>{};
+            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toSet();
+            if (activeOrderId.isNotEmpty) existingIds.add(activeOrderId);
+            existingIds.remove(orderId);
+            final nextActiveIds = existingIds.toList();
+            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            tx.set(
+              tableLockRef,
+              {
+                'eateryId': eateryId,
+                'tableNumber': tableNumber,
+                'status': nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied',
+                'activeOrderId': nextActiveId,
+                'activeOrderIds': nextActiveIds,
+                'currentOrderId': orderId,
+                'orderIds': FieldValue.arrayUnion([orderId]),
+                'lastOrderStatus': 'voided',
+                'updatedBy': uid,
+                'updatedAt': FieldValue.serverTimestamp(),
+              },
+              SetOptions(merge: true),
+            );
+          }
         },
         eateryId: eateryId,
       );
@@ -3174,8 +4445,8 @@ class FirebaseService {
       final data = snap.data() ?? <String, dynamic>{};
 
       final status = (data['status'] ?? '').toString().trim().toLowerCase();
-      if (status != 'pending') {
-        throw Exception('Only pending orders can be modified');
+      if (!isActiveOrderStatus(status)) {
+        throw Exception('Only preparing orders can be modified');
       }
 
       final currentItems =
@@ -3566,11 +4837,11 @@ class FirebaseService {
     try {
       final eateryId = await _requireCurrentEateryId();
       final now = DateTime.now();
-      final startOfToday = DateTime(now.year, now.month, now.day);
+      final cutoff = _todayCutoff(now);
 
       final snap = await _withRetry(
         () => _eaterySubcollection(eateryId, ordersCollection)
-            .where('createdAt', isLessThan: Timestamp.fromDate(startOfToday))
+            .where('createdAt', isLessThan: Timestamp.fromDate(cutoff))
             .orderBy('createdAt', descending: true)
             .limit(limit)
             .get(),
@@ -3578,8 +4849,7 @@ class FirebaseService {
 
       return snap.docs
           .map((doc) => {'id': doc.id, ...doc.data()})
-          .where((o) =>
-              (o['status'] ?? '').toString().trim().toLowerCase() == 'pending')
+          .where((o) => isActiveOrderStatus((o['status'] ?? '').toString()))
           .toList();
     } catch (e) {
       throw Exception('Failed to fetch incomplete orders: $e');
@@ -3618,35 +4888,101 @@ class FirebaseService {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day);
     final endOfDay = startOfDay.add(const Duration(days: 1));
-    return getOrders(startDate: startOfDay, endDate: endOfDay);
+    final cutoff = _todayCutoff(now);
+    final orders = await getOrders(startDate: cutoff, endDate: endOfDay);
+    return orders.where((order) {
+      final createdAt = _parseOrderCreatedAt(order['createdAt']);
+      if (createdAt == null) return true;
+      if (!createdAt.isBefore(startOfDay)) return true;
+      return isActiveOrderStatus((order['status'] ?? '').toString());
+    }).toList();
   }
 
-  /// Polls today's orders once a minute instead of holding a realtime
-  /// `.snapshots()` listener. Each document write would otherwise re-read the
-  /// whole day's query, which burns the Firestore quota during service.
-  static Stream<List<Map<String, dynamic>>> getTodayOrdersStream({
-    Duration interval = const Duration(seconds: 60),
+  static List<Map<String, dynamic>> _orderMapsFromSnapshot(
+    QuerySnapshot<Map<String, dynamic>> snapshot,
+  ) {
+    return snapshot.docs.map((doc) {
+      final Map<String, dynamic> result = {'id': doc.id};
+      result.addAll(doc.data());
+      return result;
+    }).toList();
+  }
+
+  static DateTime? _parseOrderCreatedAt(dynamic createdAt) {
+    if (createdAt is Timestamp) return createdAt.toDate();
+    if (createdAt is DateTime) return createdAt;
+    return DateTime.tryParse(createdAt?.toString() ?? '');
+  }
+
+    // 24/7 eateries: keep late-night orders actionable across midnight.
+  // Orders created in this grace window remain in "today" (and are not treated as
+  // incomplete) until the window passes.
+  static const Duration overnightOrderGrace = Duration(hours: 6);
+
+  static DateTime _todayCutoff(DateTime now) {
+    final startOfDay = DateTime(now.year, now.month, now.day);
+    return startOfDay.subtract(overnightOrderGrace);
+  }
+
+  static Stream<List<Map<String, dynamic>>> getTodayOrdersStream() async* {
+    final eateryId = await _requireCurrentEateryId();
+    if (eateryId.isEmpty) {
+      throw Exception('No eatery selected');
+    }
+
+    final now = DateTime.now();
+    final startOfDay = DateTime(now.year, now.month, now.day);
+    final endOfDay = startOfDay.add(const Duration(days: 1));
+    final cutoff = _todayCutoff(now);
+
+    yield* _eaterySubcollection(eateryId, ordersCollection)
+        .where(
+          'createdAt',
+          isGreaterThanOrEqualTo: Timestamp.fromDate(cutoff),
+          isLessThan: Timestamp.fromDate(endOfDay),
+        )
+        .orderBy('createdAt', descending: true)
+        .snapshots()
+        .map((snapshot) {
+      return _orderMapsFromSnapshot(snapshot).where((order) {
+        final createdAt = _parseOrderCreatedAt(order['createdAt']);
+        if (createdAt == null) return true;
+        if (!createdAt.isBefore(startOfDay)) return true;
+        return isActiveOrderStatus((order['status'] ?? '').toString());
+      }).toList();
+    });
+  }
+
+  static Stream<List<Map<String, dynamic>>> getIncompleteOrdersStream({
+    int limit = 200,
   }) async* {
     final eateryId = await _requireCurrentEateryId();
-
-    while (true) {
-      final now = DateTime.now();
-      final startOfDay = DateTime(now.year, now.month, now.day);
-      final snapshot = await _eaterySubcollection(eateryId, ordersCollection)
-          .where('createdAt',
-              isGreaterThanOrEqualTo: Timestamp.fromDate(startOfDay))
-          .orderBy('createdAt', descending: true)
-          .get();
-      yield snapshot.docs.map((doc) {
-        final Map<String, dynamic> result = {'id': doc.id};
-        result.addAll(doc.data());
-        return result;
-      }).toList();
-      await Future<void>.delayed(interval);
+    if (eateryId.isEmpty || limit <= 0) {
+      yield const <Map<String, dynamic>>[];
+      return;
     }
+
+    final now = DateTime.now();
+    final cutoff = _todayCutoff(now);
+
+    yield* _eaterySubcollection(eateryId, ordersCollection)
+        .where(
+          'createdAt',
+          isLessThan: Timestamp.fromDate(cutoff),
+        )
+        .orderBy('createdAt', descending: true)
+        .limit(limit)
+        .snapshots()
+        .map((snapshot) {
+      return _orderMapsFromSnapshot(snapshot)
+          .where((order) => isActiveOrderStatus(
+                (order['status'] ?? '').toString(),
+              ))
+          .toList();
+    });
   }
 
-  // Inventory methods
+// Inventory methods
   static Future<List<Map<String, dynamic>>> getInventoryItems({
     String? category,
   }) async {

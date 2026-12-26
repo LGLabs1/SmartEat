@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../utils/printer_access.dart';
 import 'bluetooth_printer_service.dart';
 import 'firebase_service.dart';
+import 'pos_settings_service.dart';
 
 class ReceiptPrintResult {
   const ReceiptPrintResult._(this.printed, [this.error]);
@@ -21,6 +24,43 @@ class ReceiptPrinterService {
   ReceiptPrinterService._();
 
   static const int _paperWidth = 32;
+  static Future<void> _printQueue = Future<void>.value();
+
+  static Future<T> _serialized<T>(Future<T> Function() action) {
+    final previous = _printQueue;
+    final completer = Completer<void>();
+    _printQueue = completer.future;
+    return previous.then((_) => action()).whenComplete(completer.complete);
+  }
+
+  static Future<Map<String, String>> _loadEateryHeader() async {
+    var eateryName = '';
+    var address = '';
+    try {
+      final eateryId = await FirebaseService.getCurrentEateryId();
+      if (eateryId != null && eateryId.trim().isNotEmpty) {
+        final eatery = await FirebaseService.getEatery(eateryId.trim());
+        eateryName = (eatery?['name'] ?? '').toString().trim();
+        address = (eatery?['address'] ?? '').toString().trim();
+      }
+    } catch (_) {}
+    return <String, String>{'name': eateryName, 'address': address};
+  }
+
+  static Future<BluetoothPrinterDevice?> _connectRole(
+    PrinterRole role,
+  ) async {
+    final printer =
+        await BluetoothPrinterService.loadSavedPrinter(role: role);
+    if (printer == null) {
+      return null;
+    }
+    var connected = await BluetoothPrinterService.isConnected(printer.address);
+    if (!connected) {
+      connected = await BluetoothPrinterService.connect(printer.address);
+    }
+    return connected ? printer : null;
+  }
 
   static Future<ReceiptPrintResult> printOrder({
     required String orderId,
@@ -33,60 +73,41 @@ class ReceiptPrinterService {
     String paymentStatus = 'paid',
     DateTime? createdAt,
     String footer = 'Powered by SmartEat',
-  }) async {
-    final printer = await BluetoothPrinterService.loadSavedPrinter();
-    if (printer == null) {
-      return ReceiptPrintResult.failure(
-        'No Bluetooth printer selected. Open Settings > Receipt Printing.',
-      );
-    }
-
-    var connected = await BluetoothPrinterService.isConnected(printer.address);
-    if (!connected) {
-      connected = await BluetoothPrinterService.connect(printer.address);
-    }
-    if (!connected) {
-      return ReceiptPrintResult.failure(
-        'Could not connect to ${printer.displayName}. Make sure it is on and nearby.',
-      );
-    }
-
-    var eateryName = '';
-    var address = '';
-    try {
-      final eateryId = await FirebaseService.getCurrentEateryId();
-      if (eateryId != null && eateryId.trim().isNotEmpty) {
-        final eatery = await FirebaseService.getEatery(eateryId.trim());
-        eateryName = (eatery?['name'] ?? '').toString().trim();
-        address = (eatery?['address'] ?? '').toString().trim();
+    PrinterRole role = PrinterRole.counter,
+  }) {
+    return _serialized(() async {
+      final printer = await _connectRole(role);
+      if (printer == null) {
+        return ReceiptPrintResult.failure(
+          'No ${role.label.toLowerCase()} Bluetooth printer selected. Open Settings > Receipt Printing.',
+        );
       }
-    } catch (_) {
-      // Receipt still prints with whatever header data was available.
-    }
 
-    final bytes = buildOrderReceipt(
-      orderId: orderId,
-      items: items,
-      totalAmount: totalAmount,
-      paymentMethod: paymentMethod,
-      amountReceived: amountReceived,
-      change: change,
-      referenceNumber: referenceNumber,
-      paymentStatus: paymentStatus,
-      createdAt: createdAt ?? DateTime.now(),
-      eateryName: eateryName,
-      address: address,
-      footer: footer,
-    );
-
-    final printed =
-        await BluetoothPrinterService.printBytes(printer.address, bytes);
-    if (!printed) {
-      return ReceiptPrintResult.failure(
-        'Could not send the receipt to ${printer.displayName}.',
+      final header = await _loadEateryHeader();
+      final bytes = buildOrderReceipt(
+        orderId: orderId,
+        items: items,
+        totalAmount: totalAmount,
+        paymentMethod: paymentMethod,
+        amountReceived: amountReceived,
+        change: change,
+        referenceNumber: referenceNumber,
+        paymentStatus: paymentStatus,
+        createdAt: createdAt ?? DateTime.now(),
+        eateryName: header['name'] ?? '',
+        address: header['address'] ?? '',
+        footer: footer,
       );
-    }
-    return ReceiptPrintResult.success();
+
+      final printed =
+          await BluetoothPrinterService.printBytes(printer.address, bytes);
+      if (!printed) {
+        return ReceiptPrintResult.failure(
+          'Could not send the receipt to ${printer.displayName}.',
+        );
+      }
+      return ReceiptPrintResult.success();
+    });
   }
 
   static Future<ReceiptPrintResult> printDocument({
@@ -95,53 +116,113 @@ class ReceiptPrinterService {
     String subtitle = '',
     String footer = 'Powered by SmartEat',
     DateTime? createdAt,
-  }) async {
-    final printer = await BluetoothPrinterService.loadSavedPrinter();
-    if (printer == null) {
-      return ReceiptPrintResult.failure(
-        'No Bluetooth printer selected. Open Settings > Receipt Printing.',
-      );
-    }
-
-    var connected = await BluetoothPrinterService.isConnected(printer.address);
-    if (!connected) {
-      connected = await BluetoothPrinterService.connect(printer.address);
-    }
-    if (!connected) {
-      return ReceiptPrintResult.failure(
-        'Could not connect to ${printer.displayName}. Make sure it is on and nearby.',
-      );
-    }
-
-    var eateryName = '';
-    var address = '';
-    try {
-      final eateryId = await FirebaseService.getCurrentEateryId();
-      if (eateryId != null && eateryId.trim().isNotEmpty) {
-        final eatery = await FirebaseService.getEatery(eateryId.trim());
-        eateryName = (eatery?['name'] ?? '').toString().trim();
-        address = (eatery?['address'] ?? '').toString().trim();
+    PrinterRole role = PrinterRole.counter,
+  }) {
+    return _serialized(() async {
+      final printer = await _connectRole(role);
+      if (printer == null) {
+        return ReceiptPrintResult.failure(
+          'No ${role.label.toLowerCase()} Bluetooth printer selected. Open Settings > Receipt Printing.',
+        );
       }
-    } catch (_) {}
 
-    final bytes = buildDocumentReceipt(
-      title: title,
-      lines: lines,
-      subtitle: subtitle,
-      footer: footer,
-      createdAt: createdAt ?? DateTime.now(),
-      eateryName: eateryName,
-      address: address,
-    );
-
-    final printed =
-        await BluetoothPrinterService.printBytes(printer.address, bytes);
-    if (!printed) {
-      return ReceiptPrintResult.failure(
-        'Could not send the document to ${printer.displayName}.',
+      final header = await _loadEateryHeader();
+      final bytes = buildDocumentReceipt(
+        title: title,
+        lines: lines,
+        subtitle: subtitle,
+        footer: footer,
+        createdAt: createdAt ?? DateTime.now(),
+        eateryName: header['name'] ?? '',
+        address: header['address'] ?? '',
       );
+
+      final printed =
+          await BluetoothPrinterService.printBytes(printer.address, bytes);
+      if (!printed) {
+        return ReceiptPrintResult.failure(
+          'Could not send the document to ${printer.displayName}.',
+        );
+      }
+      return ReceiptPrintResult.success();
+    });
+  }
+
+  static Future<ReceiptPrintResult> printKitchenTicket({
+    required String orderId,
+    required List<Map<String, dynamic>> items,
+    String? tableLabel,
+    bool takeout = false,
+    String? notes,
+    DateTime? createdAt,
+  }) {
+    return _serialized(() async {
+      const role = PrinterRole.kitchen;
+      final printer = await _connectRole(role);
+      if (printer == null) {
+        return ReceiptPrintResult.failure(
+          'No kitchen Bluetooth printer selected. Open Settings > Receipt Printing.',
+        );
+      }
+
+      final header = await _loadEateryHeader();
+      final bytes = buildKitchenTicket(
+        orderId: orderId,
+        items: items,
+        tableLabel: tableLabel,
+        takeout: takeout,
+        notes: notes,
+        createdAt: createdAt ?? DateTime.now(),
+        eateryName: header['name'] ?? '',
+        address: header['address'] ?? '',
+      );
+
+      final printed =
+          await BluetoothPrinterService.printBytes(printer.address, bytes);
+      if (!printed) {
+        return ReceiptPrintResult.failure(
+          'Could not send the kitchen ticket to ${printer.displayName}.',
+        );
+      }
+      return ReceiptPrintResult.success();
+    });
+  }
+
+  static Future<ReceiptPrintResult?> autoPrintKitchenTicketIfEnabled({
+    required Map<String, dynamic> order,
+    required List<Map<String, dynamic>> items,
+    int? tableNumber,
+    bool isAdmin = false,
+    bool autoPrintEnabled = true,
+  }) async {
+    if (!autoPrintEnabled) return null;
+    final orderId = (order['id'] ?? '').toString().trim();
+    if (orderId.isEmpty) return null;
+
+    final settings = await PosSettingsService.load().catchError(
+      (dynamic _) => const PosSettings(),
+    );
+    if (!settings.kitchenPrintingEnabled ||
+        !settings.autoPrintKitchenTicketEnabled ||
+        !canManagePrinter(
+            isAdmin: isAdmin, enabled: settings.kitchenPrintingEnabled)) {
+      return null;
     }
-    return ReceiptPrintResult.success();
+
+    final ticketItems = items.isNotEmpty
+        ? items
+        : ((order['items'] as List?) ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+    if (ticketItems.isEmpty) return null;
+
+    return printKitchenTicket(
+      orderId: orderId,
+      items: ticketItems,
+      tableLabel: tableNumber == null ? null : 'TABLE $tableNumber',
+      takeout: tableNumber == null,
+      notes: (order['notes'] ?? '').toString(),
+    );
   }
 
   static Uint8List buildDocumentReceipt({
@@ -354,6 +435,116 @@ class ReceiptPrinterService {
     add([0x1D, 0x56, 0x42, 0x00]);
 
     return builder.toBytes();
+  }
+
+  static Uint8List buildKitchenTicket({
+    required String orderId,
+    required List<Map<String, dynamic>> items,
+    required DateTime createdAt,
+    String? tableLabel,
+    bool takeout = false,
+    String? notes,
+    String eateryName = '',
+    String address = '',
+  }) {
+    final builder = BytesBuilder();
+
+    void add(List<int> bytes) => builder.add(bytes);
+    void line(String value) => add(ascii.encode('${_ascii(value)}\n'));
+    void divider() => line('-' * _paperWidth);
+
+    add([0x1B, 0x40]);
+    add([0x1B, 0x74, 0x00]);
+
+    add([0x1B, 0x61, 0x01]);
+    add([0x1B, 0x45, 0x01]);
+    add([0x1D, 0x21, 0x11]);
+    final header = eateryName.isEmpty ? 'SMARTEAT' : eateryName.toUpperCase();
+    for (final part in _wrap(_ascii(header), _paperWidth ~/ 2)) {
+      line(part);
+    }
+    add([0x1D, 0x21, 0x00]);
+    add([0x1B, 0x45, 0x00]);
+
+    if (address.trim().isNotEmpty) {
+      for (final part in _wrap(_ascii(address.trim()), _paperWidth)) {
+        line(part);
+      }
+    }
+
+    add([0x1B, 0x45, 0x01]);
+    add([0x1D, 0x21, 0x01]);
+    line('KITCHEN TICKET');
+    add([0x1D, 0x21, 0x00]);
+    add([0x1B, 0x45, 0x00]);
+    line('');
+    add([0x1B, 0x61, 0x00]);
+
+    final shortId = orderId.trim();
+    line('Order #${shortId.length <= 8 ? shortId : shortId.substring(0, 8)}');
+    line('Date: ${_formatDateTime(createdAt)}');
+    divider();
+
+    final destinationText = (tableLabel ?? '').trim();
+    final destination = destinationText.toUpperCase();
+    final prefix = takeout ||
+            destinationText.isEmpty ||
+            destination.startsWith('TABLE') ||
+            destination.startsWith('TAKEOUT')
+        ? ''
+        : 'TABLE ';
+    final destinationLine = takeout || destinationText.isEmpty
+        ? 'TAKEOUT'
+        : '$prefix$destination';
+    add([0x1B, 0x45, 0x01]);
+    add([0x1D, 0x21, 0x01]);
+    for (final part in _wrap(_ascii(destinationLine), _paperWidth)) {
+      line(part);
+    }
+    add([0x1D, 0x21, 0x00]);
+    add([0x1B, 0x45, 0x00]);
+    divider();
+
+    for (final item in items) {
+      final name = (item['name'] ?? 'Item').toString().trim();
+      final qty = _asInt(item['quantity']);
+      final label = '${qty}x ${name.isEmpty ? 'Item' : name}';
+      final wrapped = _wrap(_ascii(label), _paperWidth);
+      for (var i = 0; i < wrapped.length; i++) {
+        line(i == 0 ? wrapped[i] : '  ${wrapped[i]}');
+      }
+      final itemNote = _itemNote(item);
+      if (itemNote.isNotEmpty) {
+        for (final part in _wrap('  * ${_ascii(itemNote)}', _paperWidth)) {
+          line(part);
+        }
+      }
+    }
+
+    final orderNotes = (notes ?? '').trim();
+    if (orderNotes.isNotEmpty) {
+      divider();
+      add([0x1B, 0x45, 0x01]);
+      line('NOTES:');
+      add([0x1B, 0x45, 0x00]);
+      for (final part in _wrap(_ascii(orderNotes), _paperWidth)) {
+        line(part);
+      }
+    }
+
+    divider();
+    line('');
+    add([0x1B, 0x64, 0x04]);
+    add([0x1D, 0x56, 0x42, 0x00]);
+    return builder.toBytes();
+  }
+
+  static String _itemNote(Map<String, dynamic> item) {
+    for (final key in ['notes', 'note', 'modifiers', 'specialInstructions']) {
+      final value = (item[key] ?? '').toString().trim();
+      if (value.isNotEmpty) return value;
+    }
+    return '';
   }
 
   static int _asInt(dynamic value) {

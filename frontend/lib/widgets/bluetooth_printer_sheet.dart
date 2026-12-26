@@ -7,6 +7,8 @@ import '../services/bluetooth_printer_service.dart';
 Future<BluetoothPrinterDevice?> showBluetoothPrinterSheet(
   BuildContext context, {
   BluetoothPrinterDevice? savedPrinter,
+  BluetoothPrinterDevice? otherSavedPrinter,
+  PrinterRole role = PrinterRole.counter,
 }) {
   return showModalBottomSheet<BluetoothPrinterDevice>(
     context: context,
@@ -15,14 +17,25 @@ Future<BluetoothPrinterDevice?> showBluetoothPrinterSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
-    builder: (_) => BluetoothPrinterSheet(savedPrinter: savedPrinter),
+    builder: (_) => BluetoothPrinterSheet(
+      savedPrinter: savedPrinter,
+      otherSavedPrinter: otherSavedPrinter,
+      role: role,
+    ),
   );
 }
 
 class BluetoothPrinterSheet extends StatefulWidget {
-  const BluetoothPrinterSheet({super.key, this.savedPrinter});
+  const BluetoothPrinterSheet({
+    super.key,
+    this.savedPrinter,
+    this.otherSavedPrinter,
+    this.role = PrinterRole.counter,
+  });
 
   final BluetoothPrinterDevice? savedPrinter;
+  final BluetoothPrinterDevice? otherSavedPrinter;
+  final PrinterRole role;
 
   @override
   State<BluetoothPrinterSheet> createState() => _BluetoothPrinterSheetState();
@@ -122,7 +135,7 @@ class _BluetoothPrinterSheetState extends State<BluetoothPrinterSheet> {
     final connected = await BluetoothPrinterService.connect(device.address);
     if (!mounted) return;
     if (connected) {
-      await BluetoothPrinterService.savePrinter(device);
+      await BluetoothPrinterService.savePrinter(device, role: widget.role);
       if (!mounted) return;
       Navigator.of(context).pop(device);
       return;
@@ -162,16 +175,18 @@ class _BluetoothPrinterSheetState extends State<BluetoothPrinterSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Bluetooth Printer',
-                        style: TextStyle(
+                      Text(
+                        '${widget.role.label} Bluetooth Printer',
+                        style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Search for a nearby receipt printer and connect this device directly.',
+                        widget.role == PrinterRole.kitchen
+                            ? 'Search for the kitchen printer and connect this device directly.'
+                            : 'Search for the counter receipt printer and connect this device directly.',
                         style: TextStyle(
                           fontSize: 13,
                           color: Colors.grey.shade600,
@@ -337,6 +352,10 @@ class _BluetoothPrinterSheetState extends State<BluetoothPrinterSheet> {
   Widget _deviceTile(BluetoothPrinterDevice device) {
     final isConnecting = _connecting && _connectingAddress == device.address;
     final isSaved = widget.savedPrinter?.address == device.address;
+    final isOtherRole = widget.otherSavedPrinter?.address == device.address;
+    final otherRole = widget.role == PrinterRole.kitchen
+        ? PrinterRole.counter
+        : PrinterRole.kitchen;
     return ListTile(
       leading: CircleAvatar(
         backgroundColor:
@@ -369,7 +388,13 @@ class _BluetoothPrinterSheetState extends State<BluetoothPrinterSheet> {
                   visualDensity: VisualDensity.compact,
                   side: BorderSide(color: Colors.grey.shade300),
                 )
-              : const Icon(Icons.chevron_right),
+              : isOtherRole
+                  ? Chip(
+                      label: Text('${otherRole.label} printer'),
+                      visualDensity: VisualDensity.compact,
+                      side: BorderSide(color: Colors.grey.shade300),
+                    )
+                  : const Icon(Icons.chevron_right),
       enabled: !_connecting,
       onTap: () => _connect(device),
     );

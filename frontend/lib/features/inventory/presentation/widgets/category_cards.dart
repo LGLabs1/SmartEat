@@ -22,7 +22,13 @@ class CategoryCard extends StatelessWidget {
     IconData icon;
     switch (category.toLowerCase()) {
       case 'vegetables':
+      case 'fruits':
+      case 'vegetables & fruits':
+      case 'produce':
         icon = Icons.eco_outlined;
+        break;
+      case 'aromatics':
+        icon = Icons.grass_outlined;
         break;
       case 'meat':
         icon = Icons.set_meal_outlined;
@@ -38,6 +44,18 @@ class CategoryCard extends StatelessWidget {
         break;
       case 'beverages':
         icon = Icons.local_cafe_outlined;
+        break;
+      case 'condiments':
+        icon = Icons.liquor_outlined;
+        break;
+      case 'seasonings':
+        icon = Icons.tune_outlined;
+        break;
+      case 'noodles & pasta':
+        icon = Icons.ramen_dining_outlined;
+        break;
+      case 'cooking essentials':
+        icon = Icons.oil_barrel_outlined;
         break;
       default:
         icon = Icons.inventory_2_outlined;

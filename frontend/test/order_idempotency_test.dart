@@ -94,4 +94,31 @@ void main() {
       expect(ids.last, 'req-24');
     });
   });
+
+  group('preparing order helpers', () {
+    test('active statuses normalize to preparing', () {
+      expect(FirebaseService.normalizeOrderStatus('pending'), 'preparing');
+      expect(FirebaseService.normalizeOrderStatus('cooking'), 'preparing');
+      expect(FirebaseService.normalizeOrderStatus('preparing'), 'preparing');
+      expect(FirebaseService.orderStatusLabel('cooking'), 'Preparing');
+    });
+
+    test('all prepared requires every item served quantity', () {
+      expect(
+        FirebaseService.areOrderItemsPrepared([
+          {'quantity': 2, 'servedQty': 2},
+          {'quantity': 1, 'servedQty': 1},
+        ]),
+        isTrue,
+      );
+      expect(
+        FirebaseService.areOrderItemsPrepared([
+          {'quantity': 2, 'servedQty': 2},
+          {'quantity': 1, 'servedQty': 0},
+        ]),
+        isFalse,
+      );
+      expect(FirebaseService.areOrderItemsPrepared(const []), isFalse);
+    });
+  });
 }

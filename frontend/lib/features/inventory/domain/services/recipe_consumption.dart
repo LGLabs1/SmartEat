@@ -70,14 +70,38 @@ class RecipeConsumptionPlan {
 
 class RecipeConsumption {
   static double recipeYield(Map<String, dynamic> recipe) {
-    final raw = recipe['baseServings'] ?? recipe['batchYield'];
+    final raw = recipe['estimatedServingsPerBatch'] ??
+        recipe['baseServings'] ??
+        recipe['batchYield'];
     final value = raw is num
         ? raw.toDouble()
         : double.tryParse(raw?.toString() ?? '') ?? 1.0;
     return value > 0 ? value : 1.0;
   }
 
+  static bool isBatchRecipe(Map<String, dynamic> recipe) {
+    final mode = (recipe['costingMode'] ?? '').toString().trim().toLowerCase();
+    if (mode == 'bybatch' || mode == 'by_batch' || mode == 'batch') return true;
+    return recipe['isBatchCooked'] == true;
+  }
+
+  static double _toDouble(dynamic value, [double fallback = 0.0]) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? fallback;
+  }
+
+  static void _normalizeIngredientUnits(Map<String, dynamic> ingredient) {
+    final unit = UnitConversion.normalizeUnit((ingredient['unit'] ?? '').toString());
+    if (unit.isNotEmpty) ingredient['unit'] = unit;
+    final inventoryUnit =
+        UnitConversion.normalizeUnit((ingredient['inventoryUnit'] ?? '').toString());
+    if (inventoryUnit.isNotEmpty) ingredient['inventoryUnit'] = inventoryUnit;
+  }
+
   static Map<String, dynamic> normalizeRecipe(Map<String, dynamic> recipe) {
+    if (isBatchRecipe(recipe)) {
+      return _normalizeBatchRecipe(recipe);
+    }
     final normalized = Map<String, dynamic>.from(recipe);
     final yieldValue = recipeYield(recipe);
     final rawIngredients = recipe['ingredients'];
@@ -87,19 +111,15 @@ class RecipeConsumption {
       for (final raw in rawIngredients) {
         if (raw is! Map) continue;
         final ingredient = Map<String, dynamic>.from(raw);
+        _normalizeIngredientUnits(ingredient);
         final perServingRaw = ingredient['quantityPerServing'];
         final batchQtyRaw = ingredient['quantity'];
-        final batchQty = batchQtyRaw is num
-            ? batchQtyRaw.toDouble()
-            : double.tryParse(batchQtyRaw?.toString() ?? '') ?? 0.0;
+        final batchQty = _toDouble(batchQtyRaw);
         final perServing = perServingRaw is num
             ? perServingRaw.toDouble()
             : double.tryParse(perServingRaw?.toString() ?? '') ??
                 (batchQty / yieldValue);
-        final unitCostRaw = ingredient['unitCost'];
-        final unitCost = unitCostRaw is num
-            ? unitCostRaw.toDouble()
-            : double.tryParse(unitCostRaw?.toString() ?? '') ?? 0.0;
+        final unitCost = _toDouble(ingredient['unitCost']);
         ingredient['quantity'] = perServing;
         ingredient['quantityPerServing'] = perServing;
         ingredient['unitCost'] = unitCost;
@@ -110,8 +130,7 @@ class RecipeConsumption {
 
     final batchCost = ingredients.fold<double>(
       0,
-      (sum, ingredient) =>
-          sum + ((ingredient['totalCost'] as num?)?.toDouble() ?? 0.0),
+      (sum, ingredient) => sum + _toDouble(ingredient['totalCost']),
     );
 
     normalized['ingredients'] = ingredients;
@@ -121,7 +140,83 @@ class RecipeConsumption {
     normalized['costPerServing'] = batchCost;
     normalized['costingMethod'] = normalized['costingMethod'] ?? 'recipe';
     normalized['costSource'] = normalized['costSource'] ?? 'recipe_calculated';
+    normalized['costingMode'] = 'perServing';
+    normalized['isBatchCooked'] = false;
     return normalized;
+  }
+
+  static Map<String, dynamic> _normalizeBatchRecipe(
+    Map<String, dynamic> recipe,
+  ) {
+    final normalized = Map<String, dynamic>.from(recipe);
+    final estimatedServings = recipeYield(recipe);
+    final rawIngredients = recipe['ingredients'];
+    final ingredients = <Map<String, dynamic>>[];
+
+    if (rawIngredients is List) {
+      for (final raw in rawIngredients) {
+        if (raw is! Map) continue;
+        final ingredient = Map<String, dynamic>.from(raw);
+        _normalizeIngredientUnits(ingredient);
+        final batchQty = _toDouble(ingredient['quantity']);
+        final perServingRaw = ingredient['quantityPerServing'];
+        final perServing = perServingRaw is num
+            ? perServingRaw.toDouble()
+            : (batchQty / estimatedServings);
+        final unitCost = _toDouble(ingredient['unitCost']);
+        ingredient['quantity'] = batchQty;
+        ingredient['quantityPerServing'] = perServing > 0
+            ? perServing
+            : (estimatedServings > 0 ? batchQty / estimatedServings : 0.0);
+        ingredient['unitCost'] = unitCost;
+        ingredient['totalCost'] = batchQty * unitCost;
+        ingredients.add(ingredient);
+      }
+    }
+
+    final batchCost = ingredients.fold<double>(
+      0,
+      (sum, ingredient) => sum + _toDouble(ingredient['totalCost']),
+    );
+    final costPerServing =
+        estimatedServings > 0 ? batchCost / estimatedServings : batchCost;
+
+    normalized['ingredients'] = ingredients;
+    normalized['baseServings'] = estimatedServings;
+    normalized['batchYield'] = estimatedServings;
+    normalized['estimatedServingsPerBatch'] = estimatedServings;
+    normalized['batchCost'] = batchCost;
+    normalized['costPerServing'] = costPerServing;
+    normalized['costingMethod'] = normalized['costingMethod'] ?? 'recipe';
+    normalized['costSource'] = normalized['costSource'] ?? 'recipe_calculated';
+    normalized['costingMode'] = 'byBatch';
+    normalized['isBatchCooked'] = true;
+    return normalized;
+  }
+
+  static Map<String, double> batchIngredientRequirements({
+    required Map<String, dynamic> recipe,
+    required double servingsProduced,
+  }) {
+    final normalized = normalizeRecipe(recipe);
+    final estimated = recipeYield(normalized);
+    final factor = estimated > 0 ? servingsProduced / estimated : servingsProduced;
+    final result = <String, double>{};
+    final ingredients = normalized['ingredients'];
+    if (ingredients is! List) return result;
+    for (final raw in ingredients) {
+      if (raw is! Map) continue;
+      final ingredient = Map<String, dynamic>.from(raw);
+      final id = (ingredient['inventoryItemId'] ?? '').toString().trim();
+      final name = (ingredient['name'] ?? '').toString().trim();
+      final key = id.isNotEmpty ? id : name.toLowerCase();
+      if (key.isEmpty) continue;
+      final batchQty = _toDouble(ingredient['quantity']);
+      final qty = batchQty * factor;
+      if (qty <= 0) continue;
+      result[key] = (result[key] ?? 0.0) + qty;
+    }
+    return result;
   }
 
   static double costPerRecipeUnit({

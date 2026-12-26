@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../../models/inventory_item.dart';
+import '../../../../services/firebase_service.dart';
 import '../../../../theme.dart';
 import '../../../../widgets/dashboard/empty_state.dart';
 import '../../../../widgets/dashboard/kpi_card.dart';
@@ -8,6 +9,7 @@ import '../../../../features/finance/data/report_period.dart';
 import '../../../../widgets/period/period_navigator.dart';
 import '../../../../widgets/responsive_search_field.dart';
 import '../../data/models/stock_movement.dart';
+import '../../domain/services/unit_conversion.dart';
 
 String movementTypeLabel(StockMovementType type) {
   switch (type) {
@@ -54,11 +56,106 @@ class _MovementsScreenState extends State<MovementsScreen> {
   ReportPeriodSelection _selection = ReportPeriodSelection(
     month: ReportPeriod.month(DateTime.now()),
   );
+  final Map<String, String?> _actorNameCache = {};
+  String? _selfUid;
+  String? _selfEmail;
+  String? _selfName;
 
   @override
   void dispose() {
     _search.dispose();
     super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initActorLabels();
+  }
+
+  Future<void> _initActorLabels() async {
+    final user = FirebaseService.getCurrentUser();
+    _selfUid = user?.uid;
+    _selfEmail = user?.email?.trim().toLowerCase();
+    final authName = (user?.displayName ?? '').trim();
+    if (authName.isNotEmpty) _selfName = authName;
+    final uid = _selfUid;
+    if (uid != null && uid.isNotEmpty) {
+      try {
+        final profile = await FirebaseService.getUserProfile(uid);
+        final name = _displayNameFromProfile(profile);
+        if (mounted && name.isNotEmpty) {
+          setState(() => _selfName = name);
+        } else if (name.isNotEmpty) {
+          _selfName = name;
+        }
+      } catch (_) {}
+    }
+    await _resolveActorNames();
+  }
+
+  @override
+  void didUpdateWidget(covariant MovementsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.movements != widget.movements) {
+      _resolveActorNames();
+    }
+  }
+
+  bool _looksLikeUid(String value) {
+    final v = value.trim();
+    if (v.length < 20 || v.length > 40) return false;
+    return RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(v) && !v.contains(' ');
+  }
+
+  String _displayNameFromProfile(Map<String, dynamic>? profile) {
+    if (profile == null) return '';
+    final direct =
+        (profile['displayName'] ?? profile['name'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    final first = (profile['firstName'] ?? '').toString().trim();
+    final last = (profile['lastName'] ?? '').toString().trim();
+    return [first, last].where((p) => p.isNotEmpty).join(' ').trim();
+  }
+
+  Future<void> _resolveActorNames() async {
+    final ids = widget.movements
+        .map((m) => (m.performedBy ?? '').trim())
+        .where((id) =>
+            id.isNotEmpty && _looksLikeUid(id) && !_actorNameCache.containsKey(id))
+        .toSet();
+    if (ids.isEmpty) return;
+    final updates = <String, String?>{};
+    await Future.wait(ids.map((id) async {
+      try {
+        final profile = await FirebaseService.getUserProfile(id);
+        final name = _displayNameFromProfile(profile);
+        updates[id] = name.isEmpty ? id : name;
+      } catch (_) {
+        updates[id] = id;
+      }
+    }));
+    if (!mounted) return;
+    setState(() {
+      _actorNameCache.addAll(updates);
+    });
+  }
+
+  String? _actorLabel(String? performedBy) {
+    final raw = (performedBy ?? '').trim();
+    if (raw.isEmpty) return null;
+    if (_selfUid != null && raw == _selfUid) {
+      return (_selfName != null && _selfName!.trim().isNotEmpty)
+          ? _selfName!
+          : raw;
+    }
+    if (_selfEmail != null &&
+        raw.toLowerCase() == _selfEmail &&
+        (_selfName ?? '').trim().isNotEmpty) {
+      return _selfName!;
+    }
+    if (_looksLikeUid(raw)) return _actorNameCache[raw] ?? raw;
+    return raw;
   }
 
   String _itemName(String itemId) {
@@ -111,8 +208,7 @@ class _MovementsScreenState extends State<MovementsScreen> {
   String _money(double v) =>
       NumberFormat.currency(symbol: '₱', decimalDigits: 2).format(v);
 
-  String _qty(double v) =>
-      v % 1 == 0 ? v.toInt().toString() : v.toStringAsFixed(2);
+  String _qty(double v) => UnitConversion.formatNumber(v);
 
   List<StockMovement> get _filtered {
     final q = _search.text.trim().toLowerCase();
@@ -211,6 +307,7 @@ class _MovementsScreenState extends State<MovementsScreen> {
                             .map((m) => _MovementCard(
                                   movement: m,
                                   itemName: _itemName(m.itemId),
+                                  actorLabel: _actorLabel(m.performedBy),
                                   isIncrease: _isIncrease(m.type),
                                   color: _typeColor(m.type),
                                   icon: _typeIcon(m.type),
@@ -429,7 +526,7 @@ class _DayGroup extends StatelessWidget {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  '${netPositive ? '+' : ''}${netChange % 1 == 0 ? netChange.toInt() : netChange.toStringAsFixed(2)} net',
+                          '${netPositive ? '+' : ''}${UnitConversion.formatNumber(netChange)} net',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
@@ -450,6 +547,7 @@ class _MovementCard extends StatelessWidget {
   const _MovementCard({
     required this.movement,
     required this.itemName,
+    required this.actorLabel,
     required this.isIncrease,
     required this.color,
     required this.icon,
@@ -459,6 +557,7 @@ class _MovementCard extends StatelessWidget {
 
   final StockMovement movement;
   final String itemName;
+  final String? actorLabel;
   final bool isIncrease;
   final Color color;
   final IconData icon;
@@ -475,12 +574,13 @@ class _MovementCard extends StatelessWidget {
         ? m.changeBase * m.unitCostAtEvent
         : m.totalCostImpact;
 
-    final meta = <String>[
-      if (m.performedBy != null && m.performedBy!.trim().isNotEmpty)
-        'by ${m.performedBy}',
-      if (m.referenceId != null && m.referenceId!.trim().isNotEmpty)
-        'ref ${m.referenceId}',
-    ].join(' • ');
+    final actor = (actorLabel != null && actorLabel!.trim().isNotEmpty)
+        ? actorLabel!.trim()
+        : 'Unknown user';
+    final ref = (m.referenceId != null && m.referenceId!.trim().isNotEmpty)
+        ? m.referenceId!.trim()
+        : (m.id.trim().isNotEmpty ? m.id.trim() : 'N/A');
+    final meta = 'by $actor | ref $ref';
 
     final note = (m.notes != null && m.notes!.trim().isNotEmpty)
         ? m.notes!.trim()

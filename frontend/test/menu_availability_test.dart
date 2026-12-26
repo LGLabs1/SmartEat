@@ -132,6 +132,33 @@ void main() {
       expect(result.blocksOrder, isFalse);
     });
 
+    test('supports fractional pcs quantities in recipes', () {
+      final inventory = [
+        _inventory(id: 'egg', name: 'Egg', unit: 'pcs', stock: 1),
+      ];
+      final recipe = _recipe(
+        id: 'r1',
+        ingredients: [
+          {
+            'name': 'Egg',
+            'inventoryItemId': 'egg',
+            'unit': 'pcs',
+            'quantityPerServing': 0.5,
+          },
+        ],
+      );
+
+      final result = MenuAvailability.resolve(
+        menuItem: {'id': 'm1', 'name': 'Egg Dish', 'recipeId': 'r1'},
+        inventoryById: RecipeConsumption.indexById(inventory),
+        recipeById: RecipeConsumption.indexById([recipe]),
+      );
+
+      expect(result.availableServings, 2);
+      expect(result.stockIssues, isEmpty);
+      expect(result.blocksOrder, isFalse);
+    });
+
     test('flags zero-stock ingredients without auto-disabling availability',
         () {
       final inventory = [

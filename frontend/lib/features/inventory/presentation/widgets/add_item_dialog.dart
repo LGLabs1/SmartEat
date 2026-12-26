@@ -52,7 +52,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
   String? _selectedPurchaseUnit;
 
   final List<String> _categories = const [
-    'Vegetables',
+    'Vegetables & Fruits',
+    'Aromatics',
     'Meat',
     'Dairy',
     'Grains',
@@ -62,31 +63,41 @@ class _AddItemDialogState extends State<AddItemDialog> {
     'Seasonings',
     'Noodles & Pasta',
     'Cooking Essentials',
-    'Fruits',
+    'Other',
   ];
 
   List<String> get _units => UnitConversion.catalogCodes;
 
   bool get isEdit => widget.initialItem != null;
 
+  String _normalizeCategory(String value) {
+    final v = value.trim().toLowerCase();
+    if (v == 'vegetables' || v == 'fruits' || v == 'vegetables & fruits' || v == 'produce') {
+      return 'Vegetables & Fruits';
+    }
+    if (v == 'aromatic' || v == 'aromatics') return 'Aromatics';
+    return value.trim();
+  }
+
   List<String> get _categoryOptions {
     final values = <String>{..._categories};
     final initial = widget.initialItem?.category ?? widget.initialCategory;
-    if (initial != null && initial.isNotEmpty) values.add(initial);
+    if (initial != null && initial.isNotEmpty) values.add(_normalizeCategory(initial));
     return values.toList()..sort();
   }
 
   List<String> get _unitOptions {
     final values = <String>{..._units};
-    final initial = widget.initialItem?.unit;
-    if (initial != null && initial.isNotEmpty) values.add(initial);
+    final initial = UnitConversion.normalizeUnit(widget.initialItem?.unit ?? '');
+    if (initial.isNotEmpty) values.add(initial);
     return values.toList()..sort();
   }
 
   List<String> get _purchaseUnitOptions {
     final values = <String>{'', ..._units};
-    final initial = widget.initialItem?.purchaseUnit;
-    if (initial != null && initial.isNotEmpty) values.add(initial);
+    final initial =
+        UnitConversion.normalizeUnit(widget.initialItem?.purchaseUnit ?? '');
+    if (initial.isNotEmpty) values.add(initial);
     return values.toList()..sort();
   }
 
@@ -112,15 +123,17 @@ class _AddItemDialogState extends State<AddItemDialog> {
     final item = widget.initialItem;
     final initialCategory = item?.category ?? widget.initialCategory;
     if (initialCategory != null && initialCategory.isNotEmpty) {
-      _selectedCategory = initialCategory;
-      _categoryController.text = initialCategory;
+      final normalized = _normalizeCategory(initialCategory);
+      _selectedCategory = normalized;
+      _categoryController.text = normalized;
     }
     final defaultUnit = _units.contains('pcs') ? 'pcs' : _units.first;
-    _selectedUnit = (item?.unit ?? defaultUnit).trim().isNotEmpty
-        ? (item?.unit ?? defaultUnit).trim()
-        : defaultUnit;
+    final initialUnit =
+        UnitConversion.normalizeUnit((item?.unit ?? defaultUnit).trim());
+    _selectedUnit = initialUnit.isNotEmpty ? initialUnit : defaultUnit;
     _unitController.text = _selectedUnit!;
-    final initialPurchaseUnit = (item?.purchaseUnit ?? '').trim();
+    final initialPurchaseUnit =
+        UnitConversion.normalizeUnit((item?.purchaseUnit ?? '').trim());
     _selectedPurchaseUnit = initialPurchaseUnit;
     _purchaseUnitController.text = initialPurchaseUnit;
     _conversionFactorController.text = UnitConversion.formatNumber(
@@ -134,10 +147,10 @@ class _AddItemDialogState extends State<AddItemDialog> {
     if (item != null) {
       _nameController.text = item.name;
       _descriptionController.text = item.description ?? '';
-      _currentStockController.text = item.currentStock.toStringAsFixed(2);
-      _minStockController.text = item.minStock.toStringAsFixed(2);
-      _maxStockController.text = item.maxStock.toStringAsFixed(2);
-      _safetyStockController.text = item.safetyStock.toStringAsFixed(2);
+      _currentStockController.text = UnitConversion.formatNumber(item.currentStock);
+      _minStockController.text = UnitConversion.formatNumber(item.minStock);
+      _maxStockController.text = UnitConversion.formatNumber(item.maxStock);
+      _safetyStockController.text = UnitConversion.formatNumber(item.safetyStock);
       _shelfLifeController.text = item.shelfLifeDays?.toString() ?? '';
       _unitController.text = item.unit;
       _unitCostController.text = item.unitCost.toStringAsFixed(2);
@@ -171,10 +184,10 @@ class _AddItemDialogState extends State<AddItemDialog> {
       final extra = <String, dynamic>{
         'maxStock': _maxStockController.text.isEmpty
             ? 0.0
-            : double.parse(_maxStockController.text),
+            : _round2(double.parse(_maxStockController.text)),
         'safetyStock': _safetyStockController.text.isEmpty
             ? 0.0
-            : double.parse(_safetyStockController.text),
+            : _round2(double.parse(_safetyStockController.text)),
       };
       if (_descriptionController.text.trim().isNotEmpty) {
         extra['description'] = _descriptionController.text.trim();
@@ -193,7 +206,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
       final purchaseUnit = _purchaseUnitController.text.trim();
       final conversionFactor = purchaseUnit.isEmpty
           ? 1.0
-          : (double.tryParse(_conversionFactorController.text.trim()) ?? 1.0);
+          : _round2(
+              double.tryParse(_conversionFactorController.text.trim()) ?? 1.0);
       extra['purchaseUnit'] = purchaseUnit;
       extra['conversionFactor'] = conversionFactor;
 
@@ -204,8 +218,8 @@ class _AddItemDialogState extends State<AddItemDialog> {
       final unit = _unitController.text.trim().isEmpty
           ? (_selectedUnit ?? 'pcs')
           : _unitController.text.trim();
-      final minStock = double.parse(_minStockController.text);
-      final unitCost = double.parse(_unitCostController.text);
+      final minStock = _round2(double.parse(_minStockController.text));
+      final unitCost = _round2(double.parse(_unitCostController.text));
 
       late final Map<String, dynamic> response;
       if (isEdit) {
@@ -227,7 +241,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
         response = await ApiService.createInventoryItem(
           name: name,
           category: category,
-          currentStock: double.parse(_currentStockController.text),
+          currentStock: _round2(double.parse(_currentStockController.text)),
           minStock: minStock,
           unit: unit,
           unitCost: unitCost,
@@ -318,9 +332,9 @@ class _AddItemDialogState extends State<AddItemDialog> {
     );
   }
 
-  String _formatQty(double value) => value == value.roundToDouble()
-      ? value.toStringAsFixed(0)
-      : value.toStringAsFixed(2);
+  double _round2(double value) => (value * 100).roundToDouble() / 100;
+
+  String _formatQty(double value) => UnitConversion.formatNumber(value);
 
   Future<void> _openAdjustStock() async {
     final item = widget.initialItem;
@@ -499,7 +513,14 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                         isExpanded: true,
                                         items: _unitOptions
                                             .map((unit) => DropdownMenuItem(
-                                                value: unit, child: Text(unit)))
+                                                  value: unit,
+                                                  child: Text(
+                                                    UnitConversion
+                                                            .definitionFor(unit)
+                                                            ?.label ??
+                                                        unit,
+                                                  ),
+                                                ))
                                             .toList(),
                                         onChanged: (value) {
                                           setState(() {
@@ -553,7 +574,7 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                             decimal: true),
                                     inputFormatters: [
                                       FilteringTextInputFormatter.allow(
-                                          RegExp(r'^\d*\.?\d*'))
+                                          RegExp(r"^\d*\.?\d{0,2}$"))
                                     ],
                                     validator: (value) {
                                       if (value == null ||
@@ -583,10 +604,15 @@ class _AddItemDialogState extends State<AddItemDialog> {
                                         isExpanded: true,
                                         items: _purchaseUnitOptions
                                             .map((unit) => DropdownMenuItem(
-                                                value: unit,
-                                                child: Text(unit.isEmpty
-                                                    ? 'None (use base unit)'
-                                                    : unit)))
+                                                  value: unit,
+                                                  child: Text(unit.isEmpty
+                                                      ? 'None (use base unit)'
+                                                      : (UnitConversion
+                                                              .definitionFor(
+                                                                  unit)
+                                                              ?.label ??
+                                                          unit)),
+                                                ))
                                             .toList(),
                                         onChanged: (value) {
                                           setState(() {

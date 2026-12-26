@@ -6,18 +6,22 @@ class ReceiptPrinterTile extends StatelessWidget {
     required this.printerName,
     required this.connected,
     required this.onSetup,
+    this.roleLabel,
   }) : super(key: key);
 
   final String printerName;
   final bool connected;
   final VoidCallback onSetup;
+  final String? roleLabel;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final name = printerName.trim();
     final hasPrinter = name.isNotEmpty;
-    final title = hasPrinter ? name : 'Receipt printer';
+    final title = roleLabel != null
+        ? (hasPrinter ? '$roleLabel: $name' : roleLabel!)
+        : (hasPrinter ? name : 'Receipt printer');
     final subtitle = connected
         ? 'Connected via Bluetooth'
         : hasPrinter

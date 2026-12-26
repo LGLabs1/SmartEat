@@ -513,7 +513,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Time In recorded. Have a great shift!'),
+          content: Text('Shift opened. Have a great shift!'),
           backgroundColor: AppTheme.success,
         ),
       );
@@ -542,7 +542,7 @@ class _ProfileScreenState extends State<ProfileScreen>
 
     final active = _openShift;
     if (active == null) {
-      _showClockError('No open shift found. Tap Time In to start.');
+      _showClockError('No open shift found. Tap Open shift to start.');
       return;
     }
     final duration = attendanceOpenShiftDuration(active['timeIn']);
@@ -553,7 +553,7 @@ class _ProfileScreenState extends State<ProfileScreen>
         title: const Text('End this shift?'),
         content: Text(
           'You have been on shift for ${formatAttendanceDuration(duration)}. '
-          'Time Out will be recorded now.',
+          'Close shift will be recorded now.',
         ),
         actions: [
           TextButton(
@@ -562,7 +562,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Time Out'),
+            child: const Text('Close shift'),
           ),
         ],
       ),
@@ -588,7 +588,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Time Out recorded. ${attendanceStatusLabel(status)} logged.',
+            'Shift closed. ${attendanceStatusLabel(status)} logged.',
           ),
           backgroundColor: AppTheme.success,
         ),
@@ -1047,12 +1047,12 @@ class _ProfileScreenState extends State<ProfileScreen>
     } else if (completedToday) {
       headline = 'Shift complete';
       subline = completedDuration == null
-          ? 'Time out recorded'
+          ? 'Shift closed'
           : formatAttendanceDuration(completedDuration);
     } else {
       headline = 'Not on shift';
       subline = _settings.scheduledStart.isEmpty
-          ? 'Tap Time In when you start'
+          ? 'Tap Open shift when you start'
           : 'Scheduled start ${_settings.scheduledStart}';
     }
 
@@ -1165,8 +1165,8 @@ class _ProfileScreenState extends State<ProfileScreen>
               completedToday
                   ? 'Shift complete'
                   : onShift
-                      ? 'Time Out'
-                      : 'Time In',
+                      ? 'Close shift'
+                      : 'Open shift',
             ),
             style: FilledButton.styleFrom(
               minimumSize: const Size.fromHeight(52),
@@ -1180,7 +1180,7 @@ class _ProfileScreenState extends State<ProfileScreen>
               icon: Icons.rate_review_outlined,
               color: AppTheme.warning,
               message:
-                  'This shift needs admin review. Ask your admin to fix the missing Time Out.',
+                  'This shift needs admin review. Ask your admin to fix the missing Close shift.',
             ),
           ],
           if (encodedNoShift) ...[
@@ -1193,7 +1193,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ],
           const SizedBox(height: 16),
           _CheckpointRow(
-            label: 'Time In',
+            label: 'Open shift',
             value: today != null
                 ? formatAttendanceClock(today['timeIn'])
                 : formatAttendanceClock(active?['timeIn']),
@@ -1201,7 +1201,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           const SizedBox(height: 8),
           _CheckpointRow(
-            label: 'Time Out',
+            label: 'Close shift',
             value: formatAttendanceClock(today?['timeOut']),
             done: today?['timeOut'] != null,
           ),

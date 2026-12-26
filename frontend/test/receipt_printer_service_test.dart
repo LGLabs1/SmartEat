@@ -151,4 +151,67 @@ void main() {
     expect(text, contains('SmartEat Inventory'));
     expect(dividerCount, greaterThanOrEqualTo(2));
   });
+
+  test('builds a kitchen ticket with destination and items but no prices',
+      () {
+    final bytes = ReceiptPrinterService.buildKitchenTicket(
+      orderId: 'A1B2C3D4E5',
+      items: [
+        {
+          'name': 'Chicken Rice',
+          'quantity': 2,
+          'price': 50.0,
+          'notes': 'No onions',
+        },
+      ],
+      tableLabel: 'TABLE 5',
+      takeout: false,
+      notes: 'Extra sauce',
+      createdAt: DateTime(2026, 11, 16, 14, 5),
+      eateryName: 'SmartEat Kitchen',
+    );
+
+    final text = textOf(bytes);
+
+    expect(bytes.sublist(0, 2), [0x1B, 0x40]);
+    expect(bytes.sublist(bytes.length - 7),
+        [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]);
+    expect(text, contains('SMARTEAT KITCHEN'));
+    expect(text, contains('KITCHEN TICKET'));
+    expect(text, contains('Order #A1B2C3D4'));
+    expect(text, contains('TABLE 5'));
+    expect(text, contains('2x Chicken Rice'));
+    expect(text, contains('* No onions'));
+    expect(text, contains('NOTES:'));
+    expect(text, contains('Extra sauce'));
+    expect(text, isNot(contains('PHP')));
+    expect(text, isNot(contains('Payment:')));
+    expect(text, isNot(contains('TOTAL')));
+    expect(text, isNot(contains('Thank you!')));
+  });
+
+  test('kitchen ticket marks takeout and sanitizes merged table labels', () {
+    final bytes = ReceiptPrinterService.buildKitchenTicket(
+      orderId: 'ORD99',
+      items: [
+        {'name': 'Cafe au lait', 'quantity': 1},
+      ],
+      tableLabel: '2+3+4 (main: 2)',
+      createdAt: DateTime(2026, 11, 16, 9, 5),
+    );
+
+    final text = textOf(bytes);
+    expect(text, contains('TABLE 2+3+4 (MAIN: 2)'));
+    expect(text, isNot(contains('TAKEOUT')));
+
+    final takeoutBytes = ReceiptPrinterService.buildKitchenTicket(
+      orderId: 'ORD100',
+      items: [
+        {'name': 'Water', 'quantity': 1},
+      ],
+      takeout: true,
+      createdAt: DateTime(2026, 11, 16, 9, 5),
+    );
+    expect(textOf(takeoutBytes), contains('TAKEOUT'));
+  });
 }

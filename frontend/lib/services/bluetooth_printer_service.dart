@@ -10,6 +10,14 @@ enum BluetoothPrinterAvailability {
   unsupported,
 }
 
+enum PrinterRole {
+  counter('Counter'),
+  kitchen('Kitchen');
+
+  const PrinterRole(this.label);
+  final String label;
+}
+
 class BluetoothPrinterDevice {
   const BluetoothPrinterDevice({
     required this.address,
@@ -58,8 +66,18 @@ class BluetoothPrinterService {
       MethodChannel('com.example.smarteat/bluetooth_printer');
   static const EventChannel _events =
       EventChannel('com.example.smarteat/bluetooth_printer/devices');
-  static const String _addressKey = 'bluetooth_printer_address';
-  static const String _nameKey = 'bluetooth_printer_name';
+  static const String _legacyAddressKey = 'bluetooth_printer_address';
+  static const String _legacyNameKey = 'bluetooth_printer_name';
+  static const String counterAddressKey = 'counter_printer_address';
+  static const String counterNameKey = 'counter_printer_name';
+  static const String kitchenAddressKey = 'kitchen_printer_address';
+  static const String kitchenNameKey = 'kitchen_printer_name';
+
+  static String _addressKey(PrinterRole role) =>
+      role == PrinterRole.kitchen ? kitchenAddressKey : counterAddressKey;
+
+  static String _nameKey(PrinterRole role) =>
+      role == PrinterRole.kitchen ? kitchenNameKey : counterNameKey;
 
   static Stream<BluetoothPrinterScanEvent> get discovery {
     return _events.receiveBroadcastStream().map(_parseEvent);
@@ -189,26 +207,62 @@ class BluetoothPrinterService {
     } catch (_) {}
   }
 
-  static Future<BluetoothPrinterDevice?> loadSavedPrinter() async {
+  static Future<void> _migrateLegacyPrinter(SharedPreferences prefs) async {
+    final counterAddress = prefs.getString(counterAddressKey)?.trim() ?? '';
+    if (counterAddress.isNotEmpty) return;
+    final legacyAddress = prefs.getString(_legacyAddressKey)?.trim() ?? '';
+    if (legacyAddress.isEmpty) return;
+    await prefs.setString(counterAddressKey, legacyAddress);
+    await prefs.setString(
+      counterNameKey,
+      prefs.getString(_legacyNameKey) ?? '',
+    );
+  }
+
+  static Future<BluetoothPrinterDevice?> loadSavedPrinter({
+    PrinterRole role = PrinterRole.counter,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    final address = prefs.getString(_addressKey)?.trim() ?? '';
+    await _migrateLegacyPrinter(prefs);
+    final address = prefs.getString(_addressKey(role))?.trim() ?? '';
     if (address.isEmpty) return null;
-    final name = prefs.getString(_nameKey)?.trim() ?? '';
+    final name = prefs.getString(_nameKey(role))?.trim() ?? '';
     return BluetoothPrinterDevice(
       address: address,
       name: name.isEmpty ? null : name,
     );
   }
 
-  static Future<void> savePrinter(BluetoothPrinterDevice device) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_addressKey, device.address);
-    await prefs.setString(_nameKey, device.name ?? '');
+  static Future<Map<PrinterRole, BluetoothPrinterDevice?>>
+      loadAllSavedPrinters() async {
+    return <PrinterRole, BluetoothPrinterDevice?>{
+      PrinterRole.counter: await loadSavedPrinter(role: PrinterRole.counter),
+      PrinterRole.kitchen: await loadSavedPrinter(role: PrinterRole.kitchen),
+    };
   }
 
-  static Future<void> clearSavedPrinter() async {
+  static Future<void> savePrinter(
+    BluetoothPrinterDevice device, {
+    PrinterRole role = PrinterRole.counter,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_addressKey);
-    await prefs.remove(_nameKey);
+    await prefs.setString(_addressKey(role), device.address);
+    await prefs.setString(_nameKey(role), device.name ?? '');
+    if (role == PrinterRole.counter) {
+      await prefs.remove(_legacyAddressKey);
+      await prefs.remove(_legacyNameKey);
+    }
+  }
+
+  static Future<void> clearSavedPrinter({
+    PrinterRole role = PrinterRole.counter,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_addressKey(role));
+    await prefs.remove(_nameKey(role));
+    if (role == PrinterRole.counter) {
+      await prefs.remove(_legacyAddressKey);
+      await prefs.remove(_legacyNameKey);
+    }
   }
 }

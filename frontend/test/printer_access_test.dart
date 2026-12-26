@@ -19,4 +19,27 @@ void main() {
       isFalse,
     );
   });
+
+  test('admins may connect kitchen printers even when kitchen printing is off',
+      () {
+    expect(
+      canConnectKitchenPrinter(
+          isAdmin: true, kitchenPrintingEnabled: false),
+      isTrue,
+    );
+  });
+
+  test('staff may connect kitchen printers only when kitchen printing is on',
+      () {
+    expect(
+      canConnectKitchenPrinter(
+          isAdmin: false, kitchenPrintingEnabled: true),
+      isTrue,
+    );
+    expect(
+      canConnectKitchenPrinter(
+          isAdmin: false, kitchenPrintingEnabled: false),
+      isFalse,
+    );
+  });
 }

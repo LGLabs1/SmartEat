@@ -5,37 +5,45 @@ class PrinterAvailabilityResult {
     required this.available,
     required this.message,
     this.printerName = '',
+    this.role = PrinterRole.counter,
   });
 
   final bool available;
   final String message;
   final String printerName;
+  final PrinterRole role;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
         'available': available,
         'message': message,
         'printerName': printerName,
+        'role': role.name,
       };
 }
 
 class PrinterAvailabilityService {
   PrinterAvailabilityService._();
 
-  static Future<PrinterAvailabilityResult> resolve() async {
+  static Future<PrinterAvailabilityResult> resolve({
+    PrinterRole role = PrinterRole.counter,
+  }) async {
+    final roleName = role.label.toLowerCase();
     BluetoothPrinterDevice? printer;
     try {
-      printer = await BluetoothPrinterService.loadSavedPrinter();
+      printer = await BluetoothPrinterService.loadSavedPrinter(role: role);
     } catch (_) {
-      return const PrinterAvailabilityResult(
+      return PrinterAvailabilityResult(
         available: false,
         message: 'Could not read the saved printer. Check app storage access.',
+        role: role,
       );
     }
 
     if (printer == null || printer.address.trim().isEmpty) {
-      return const PrinterAvailabilityResult(
+      return PrinterAvailabilityResult(
         available: false,
-        message: 'No printer selected. Connect one from the cart.',
+        message: 'No $roleName printer selected. Connect one from the cart.',
+        role: role,
       );
     }
 
@@ -45,8 +53,10 @@ class PrinterAvailabilityService {
       case BluetoothPrinterAvailability.disabled:
         return PrinterAvailabilityResult(
           available: false,
-          message: 'Bluetooth is off. Turn it on and reconnect from the cart.',
+          message:
+              'Bluetooth is off. Turn it on and reconnect the $roleName printer.',
           printerName: printerName,
+          role: role,
         );
       case BluetoothPrinterAvailability.permissionDenied:
         return PrinterAvailabilityResult(
@@ -54,12 +64,14 @@ class PrinterAvailabilityService {
           message:
               'Bluetooth permission denied. Allow nearby devices access in Settings.',
           printerName: printerName,
+          role: role,
         );
       case BluetoothPrinterAvailability.unsupported:
         return PrinterAvailabilityResult(
           available: false,
           message: 'Bluetooth printing is not supported on this device.',
           printerName: printerName,
+          role: role,
         );
       case BluetoothPrinterAvailability.enabled:
         break;
@@ -71,15 +83,17 @@ class PrinterAvailabilityService {
       return PrinterAvailabilityResult(
         available: false,
         message:
-            '$printerName is disconnected. Turn it on and reconnect it from the cart.',
+            '$printerName is disconnected. Turn it on and reconnect the $roleName printer from the cart.',
         printerName: printerName,
+        role: role,
       );
     }
 
     return PrinterAvailabilityResult(
       available: true,
-      message: 'Printer is connected and ready.',
+      message: '$printerName is connected and ready.',
       printerName: printerName,
+      role: role,
     );
   }
 }

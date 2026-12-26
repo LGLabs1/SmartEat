@@ -32,35 +32,139 @@ class ItemsListScreen extends StatefulWidget {
   State<ItemsListScreen> createState() => _ItemsListScreenState();
 }
 
+class _CategoryEmptyState extends StatelessWidget {
+  final String category;
+  final List<String> examples;
+  final VoidCallback onAdd;
+  final bool showExamples;
+  const _CategoryEmptyState({required this.category, required this.examples, required this.onAdd, this.showExamples = true});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Card(
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: theme.colorScheme.outlineVariant),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.inventory_2_outlined, size: 40, color: theme.colorScheme.primary),
+                const SizedBox(height: 12),
+                Text('No ${category.toLowerCase()} items yet',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                Text(
+                    showExamples
+                        ? 'Examples: ${examples.join(', ')}.'
+                        : 'Items in this view will appear here once available.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                const SizedBox(height: 16),
+                FilledButton.icon(onPressed: onAdd, icon: const Icon(Icons.add), label: Text('Add $category item')),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ItemsListScreenState extends State<ItemsListScreen> {
   bool _showGrid = true;
   String _selectedCategory = 'All';
   String? _selectedStockStatus;
 
-  String _normalizeCategory(String value) => value.trim().toLowerCase();
+  String _normalizeCategory(String value) {
+    final v = value.trim().toLowerCase();
+    if (v == 'vegetables' || v == 'fruits' || v == 'vegetables & fruits' || v == 'produce') {
+      return 'vegetables & fruits';
+    }
+    if (v == 'aromatic' || v == 'aromatics') return 'aromatics';
+    return v;
+  }
+
+  String _displayCategory(String value) {
+    switch (_normalizeCategory(value)) {
+      case 'vegetables & fruits':
+        return 'Vegetables & Fruits';
+      case 'aromatics':
+        return 'Aromatics';
+      case 'noodles & pasta':
+        return 'Noodles & Pasta';
+      case 'cooking essentials':
+        return 'Cooking Essentials';
+      default:
+        final t = value.trim();
+        if (t.isEmpty) return 'Other';
+        return t.split(' ').where((p) => p.isNotEmpty).map((p) => '${p[0].toUpperCase()}${p.substring(1)}').join(' ');
+    }
+  }
+
+  List<String> get _defaultCategories => const [
+        'Vegetables & Fruits',
+        'Aromatics',
+        'Meat',
+        'Dairy',
+        'Grains',
+        'Spices',
+        'Beverages',
+        'Condiments',
+        'Seasonings',
+        'Noodles & Pasta',
+        'Cooking Essentials',
+        'Other',
+      ];
+
+  List<String> _examplesForCategory(String category) {
+    switch (_normalizeCategory(category)) {
+      case 'vegetables & fruits':
+        return const ['Tomato', 'Onion', 'Cabbage', 'Banana', 'Calamansi'];
+      case 'aromatics':
+        return const ['Garlic', 'Ginger', 'Lemongrass', 'Scallion', 'Bay leaf'];
+      case 'meat':
+        return const ['Chicken', 'Pork', 'Beef', 'Fish', 'Shrimp'];
+      case 'dairy':
+        return const ['Milk', 'Butter', 'Cheese', 'Cream', 'Eggs'];
+      case 'grains':
+        return const ['Rice', 'Flour', 'Bread crumbs', 'Oats', 'Cornstarch'];
+      case 'spices':
+        return const ['Pepper', 'Paprika', 'Cumin', 'Chili flakes', 'Cinnamon'];
+      case 'beverages':
+        return const ['Bottled water', 'Soda', 'Juice', 'Coffee', 'Tea'];
+      case 'condiments':
+        return const ['Soy sauce', 'Vinegar', 'Ketchup', 'Mayonnaise', 'Fish sauce'];
+      case 'seasonings':
+        return const ['Salt', 'Sugar', 'MSG', 'Seasoning mix', 'Bouillon'];
+      case 'noodles & pasta':
+        return const ['Egg noodles', 'Rice noodles', 'Spaghetti', 'Pancit canton', 'Macaroni'];
+      case 'cooking essentials':
+        return const ['Cooking oil', 'Palm oil', 'Olive oil', 'Lard', 'Sesame oil'];
+      default:
+        return const ['Packaging', 'Disposable utensils', 'Napkins', 'Other supplies'];
+    }
+  }
 
   List<String> _getCategories() {
-    const defaultCats = [
-      'Vegetables',
-      'Meat',
-      'Dairy',
-      'Grains',
-      'Spices',
-      'Beverages',
-      'Condiments',
-      'Seasonings',
-      'Noodles & Pasta',
-      'Cooking Essentials',
-      'Fruits',
-      'Other',
-    ];
     final seen = <String>{};
     final result = <String>[];
     final derived = widget.items
         .map((item) => item.category.trim())
-        .where((category) => category.isNotEmpty);
-    for (final category in [...defaultCats, ...derived]) {
-      if (seen.add(_normalizeCategory(category))) result.add(category);
+        .where((category) => category.isNotEmpty)
+        .map(_displayCategory);
+    for (final category in [..._defaultCategories, ...derived]) {
+      final norm = _normalizeCategory(category);
+      if (norm.isEmpty) continue;
+      if (seen.add(norm)) result.add(_displayCategory(category));
     }
     return result;
   }
@@ -175,8 +279,33 @@ class _ItemsListScreenState extends State<ItemsListScreen> {
                       ),
                     ),
                     Expanded(
-                        child: InventoryTable(
-                            items: filtered, onRowTap: widget.onItemTap)),
+                        child: filtered.isEmpty
+                            ? _CategoryEmptyState(
+                                category: _selectedStockStatus == 'low'
+                                    ? 'Low Stock'
+                                    : _selectedStockStatus == 'out'
+                                        ? 'Out of Stock'
+                                        : _displayCategory(_selectedCategory),
+                                examples: (_selectedStockStatus != null || _selectedCategory == 'All')
+                                    ? const ['Add inventory items to track stock levels']
+                                    : _examplesForCategory(_selectedCategory),
+                                showExamples: _selectedStockStatus == null && _selectedCategory != 'All',
+                                onAdd: () async {
+                                  final result = await showDialog<InventoryItem>(
+                                    context: context,
+                                    builder: (_) => AddItemDialog(
+                                      initialCategory: (_selectedCategory != 'All' && _selectedStockStatus == null)
+                                          ? _displayCategory(_selectedCategory)
+                                          : null,
+                                    ),
+                                  );
+                                  if (result != null && widget.onAddItem != null) {
+                                    widget.onAddItem!(result);
+                                  }
+                                },
+                              )
+                            : InventoryTable(
+                                items: filtered, onRowTap: widget.onItemTap)),
                   ],
                 ),
         ),

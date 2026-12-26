@@ -227,10 +227,16 @@ class _AISidePanelState extends State<AISidePanel> {
                       fontWeight: FontWeight.w800,
                       letterSpacing: 0.5,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
               ],
             ),
           ),
+          const SizedBox(width: 6),
+          Center(
+            child: buildSageHealthBar(provider, width: 96),
+          ),
+          const SizedBox(width: 6),
           IconButton(
             onPressed: () => provider.setFullScreen(true),
             icon:

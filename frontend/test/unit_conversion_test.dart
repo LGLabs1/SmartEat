@@ -10,6 +10,17 @@ void main() {
       expect(UnitConversion.convert(1, 'dozen', 'pcs'), 1);
     });
 
+    test('maps legacy can and bottle units to pcs', () {
+      expect(UnitConversion.normalizeUnit('bottle'), 'pcs');
+      expect(UnitConversion.normalizeUnit('bottles'), 'pcs');
+      expect(UnitConversion.normalizeUnit('can'), 'pcs');
+      expect(UnitConversion.normalizeUnit('cans'), 'pcs');
+      expect(UnitConversion.isKnownUnit('can'), isTrue);
+      expect(UnitConversion.convert(1, 'bottle', 'pcs'), 1);
+      expect(UnitConversion.catalogCodes, isNot(contains('bottle')));
+      expect(UnitConversion.catalogCodes, isNot(contains('can')));
+    });
+
     test('catalog contains metric and count units', () {
       expect(
         UnitConversion.catalogCodes,
@@ -18,21 +29,17 @@ void main() {
           'g',
           'kg',
           'ml',
-          'cl',
-          'dl',
           'l',
           'pcs',
           'pack',
-          'bottle',
           'box',
-          'can',
         ]),
       );
     });
 
     test('unitsForFamily and familyOf resolve families', () {
       expect(UnitConversion.unitsForFamily('mass'), ['mg', 'g', 'kg']);
-      expect(UnitConversion.unitsForFamily('volume'), ['ml', 'cl', 'dl', 'l']);
+      expect(UnitConversion.unitsForFamily('volume'), ['ml', 'l']);
       expect(UnitConversion.familyOf('KG'), 'mass');
       expect(UnitConversion.familyOf('unknown'), isNull);
     });
@@ -40,8 +47,31 @@ void main() {
     test('conversionHint shows static equivalences', () {
       expect(UnitConversion.conversionHint('kg'), '1 kg = 1000 g');
       expect(UnitConversion.conversionHint('g'), 'Base unit: g');
-      expect(UnitConversion.conversionHint('cl'), '1 cl = 10 ml');
       expect(UnitConversion.conversionHint('pcs'), isNull);
+    });
+
+    test('catalog excludes cl and dl', () {
+      expect(UnitConversion.catalogCodes, isNot(contains('cl')));
+      expect(UnitConversion.catalogCodes, isNot(contains('dl')));
+      expect(UnitConversion.isKnownUnit('cl'), isFalse);
+      expect(UnitConversion.isKnownUnit('dl'), isFalse);
+      expect(UnitConversion.isKnownUnit('centiliter'), isFalse);
+      expect(UnitConversion.isKnownUnit('deciliter'), isFalse);
+    });
+
+    test('catalog labels show full units with shorthand', () {
+      expect(UnitConversion.definitionFor('mg')?.label, 'Milligrams(mg)');
+      expect(UnitConversion.definitionFor('g')?.label, 'Grams(g)');
+      expect(UnitConversion.definitionFor('pcs')?.label, 'Pieces(pcs)');
+      expect(UnitConversion.definitionFor('can')?.label, 'Pieces(pcs)');
+    });
+
+    test('formatNumber shows decimals only when fractional', () {
+      expect(UnitConversion.formatNumber(10), '10');
+      expect(UnitConversion.formatNumber(10.0), '10');
+      expect(UnitConversion.formatNumber(10.5), '10.5');
+      expect(UnitConversion.formatNumber(10.25), '10.25');
+      expect(UnitConversion.formatNumber(10.2), '10.2');
     });
 
     test('describeConversion formats live values', () {

@@ -126,10 +126,16 @@ class _SageFullScreenState extends State<SageFullScreen> {
                       fontWeight: FontWeight.w800,
                       letterSpacing: 0.5,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
               ],
             ),
           ),
+          const SizedBox(width: 8),
+          Center(
+            child: buildSageHealthBar(provider, width: 110),
+          ),
+          const SizedBox(width: 8),
           IconButton(
             onPressed: () => provider.setFullScreen(false),
             icon: const Icon(Icons.close_fullscreen,

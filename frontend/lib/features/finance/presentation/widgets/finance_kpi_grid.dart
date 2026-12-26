@@ -28,21 +28,21 @@ class FinanceKpi {
   final VoidCallback? onTap;
 }
 
-/// Lays out [KpiCard] tiles responsively, matching the dashboard grid
-/// breakpoints (>=1100 -> 4 columns, >=300 -> 3, else 2).
+/// Lays out [KpiCard] tiles responsively.
 class FinanceKpiGrid extends StatelessWidget {
-  const FinanceKpiGrid({super.key, required this.kpis});
+  const FinanceKpiGrid({super.key, required this.kpis, this.columns});
 
   final List<FinanceKpi> kpis;
+  final int? columns;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final columns = width >= 1100 ? 4 : (width >= 300 ? 3 : 2);
+        final cols = columns ?? (width >= 1100 ? 4 : (width >= 300 ? 3 : 2));
         const gap = 12.0;
-        final tileWidth = (width - gap * (columns - 1)) / columns;
+        final tileWidth = (width - gap * (cols - 1)) / cols;
 
         return Wrap(
           spacing: gap,

@@ -357,13 +357,13 @@ class SmartSnapshotBuilder {
   static void _writeFinance(StringBuffer sb, BusinessContext ctx) {
     sb.writeln('FINANCIAL SUMMARY (NET/GROSS labeled)');
     sb.writeln(
-        'This Month net      : \u20B1${_fmt(ctx.netSalesMonth > 0 ? ctx.netSalesMonth : ctx.monthRevenue)} | gross: \u20B1${_fmt(ctx.grossSalesMonth)} | discounts: \u20B1${_fmt(ctx.discountsMonth)}');
+        'This Month net      : \u20B1${_fmt(ctx.netSalesMonth > 0 ? ctx.netSalesMonth : ctx.monthRevenue)} | gross: \u20B1${_fmt(ctx.grossSalesMonth)}');
     sb.writeln(
         'Revenue growth (MoM): ${_sign(ctx.revenueGrowthMonthPercent)}% vs last month');
     sb.writeln(
-        'This Week net       : \u20B1${_fmt(ctx.netSalesWeek > 0 ? ctx.netSalesWeek : ctx.weekRevenue)} | gross: \u20B1${_fmt(ctx.grossSalesWeek)} | discounts: \u20B1${_fmt(ctx.discountsWeek)}');
+        'This Week net       : \u20B1${_fmt(ctx.netSalesWeek > 0 ? ctx.netSalesWeek : ctx.weekRevenue)} | gross: \u20B1${_fmt(ctx.grossSalesWeek)}');
     sb.writeln(
-        'Today net           : \u20B1${_fmt(ctx.todayNetSales > 0 ? ctx.todayNetSales : ctx.todayRevenue)} | gross: \u20B1${_fmt(ctx.todayGrossSales)} | discounts: \u20B1${_fmt(ctx.todayDiscounts)}');
+        'Today net           : \u20B1${_fmt(ctx.todayNetSales > 0 ? ctx.todayNetSales : ctx.todayRevenue)} | gross: \u20B1${_fmt(ctx.todayGrossSales)}');
     sb.writeln(
         'Avg Order Value     : \u20B1${_fmt(ctx.averageOrderValueMonth > 0 ? ctx.averageOrderValueMonth : ctx.averageOrderValue)}');
     sb.writeln(
@@ -516,7 +516,7 @@ class SmartSnapshotBuilder {
               '🔴 ${item['name']} has EXPIRED — remove from use immediately.');
         } else if (days <= 2) {
           recs.add(
-              '🟠 ${item['name']} expires in ${days}d — use or discount now.');
+              '🟠 ${item['name']} expires in ${days}d — use now.');
         } else {
           recs.add(
               '🟡 ${item['name']} expires in ${days}d — prioritise in meals.');

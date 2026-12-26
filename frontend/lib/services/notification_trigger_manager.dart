@@ -520,7 +520,7 @@ class NotificationTriggerManager {
       // Count pending orders
       final pendingOrders = orders.where((order) {
         final status = (order['status'] ?? '').toString().toLowerCase();
-        return status == 'pending' || status == 'preparing';
+        return FirebaseService.isActiveOrderStatus(status);
       }).toList();
 
       if (pendingOrders.isEmpty) return;

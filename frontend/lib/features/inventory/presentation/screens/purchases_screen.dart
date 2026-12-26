@@ -8,6 +8,7 @@ import '../../../../features/finance/data/report_period.dart';
 import '../../../../widgets/period/period_navigator.dart';
 import '../../../../widgets/responsive_search_field.dart';
 import '../../data/models/purchase_receipt.dart';
+import '../../domain/services/unit_conversion.dart';
 
 /// Durable purchase history (GRN). Shows every recorded receipt with a KPI
 /// summary, search/filter controls, and expandable per-line breakdowns.
@@ -57,8 +58,7 @@ class _PurchasesScreenState extends State<PurchasesScreen> {
     return itemId;
   }
 
-  String _qty(double v) =>
-      v % 1 == 0 ? v.toInt().toString() : v.toStringAsFixed(2);
+  String _qty(double v) => UnitConversion.formatNumber(v);
 
   List<PurchaseReceipt> get _filtered {
     final q = _search.text.trim().toLowerCase();

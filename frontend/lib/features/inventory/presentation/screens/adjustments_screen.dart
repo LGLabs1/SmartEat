@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:smarteat/models/inventory_item.dart';
+import 'package:smarteat/services/firebase_service.dart';
 import 'package:smarteat/theme.dart';
 import 'package:smarteat/widgets/dashboard/empty_state.dart';
 import 'package:smarteat/features/finance/data/report_period.dart';
+import 'package:smarteat/features/inventory/domain/services/unit_conversion.dart';
 import 'package:smarteat/widgets/dashboard/kpi_card.dart';
 import 'package:smarteat/widgets/period/period_navigator.dart';
 import 'package:smarteat/widgets/responsive_search_field.dart';
@@ -38,6 +40,10 @@ class _AdjustmentsScreenState extends State<AdjustmentsScreen> {
   ReportPeriodSelection _selection = ReportPeriodSelection(
     month: ReportPeriod.month(DateTime.now()),
   );
+  final Map<String, String?> _actorNameCache = {};
+  String? _selfUid;
+  String? _selfEmail;
+  String? _selfName;
 
   static const _reasonLabels = {
     'overcount': 'Overcount',
@@ -76,9 +82,7 @@ class _AdjustmentsScreenState extends State<AdjustmentsScreen> {
 
   String _reasonLabel(String code) => _reasonLabels[code] ?? code;
 
-  String _qty(double value) => value == value.roundToDouble()
-      ? value.toStringAsFixed(0)
-      : value.toStringAsFixed(2);
+  String _qty(double value) => UnitConversion.formatNumber(value);
 
   String _formatDelta(double delta) =>
       '${delta >= 0 ? '+' : '-'}${_qty(delta.abs())}';
@@ -123,6 +127,97 @@ class _AdjustmentsScreenState extends State<AdjustmentsScreen> {
         onSelected: (_) => setState(() => _typeFilter = value),
       ),
     );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initActorLabels();
+  }
+
+  Future<void> _initActorLabels() async {
+    final user = FirebaseService.getCurrentUser();
+    _selfUid = user?.uid;
+    _selfEmail = user?.email?.trim().toLowerCase();
+    final authName = (user?.displayName ?? '').trim();
+    if (authName.isNotEmpty) _selfName = authName;
+    final uid = _selfUid;
+    if (uid != null && uid.isNotEmpty) {
+      try {
+        final profile = await FirebaseService.getUserProfile(uid);
+        final name = _displayNameFromProfile(profile);
+        if (mounted && name.isNotEmpty) {
+          setState(() => _selfName = name);
+        } else if (name.isNotEmpty) {
+          _selfName = name;
+        }
+      } catch (_) {}
+    }
+    await _resolveActorNames();
+  }
+
+  @override
+  void didUpdateWidget(covariant AdjustmentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.adjustments != widget.adjustments) {
+      _resolveActorNames();
+    }
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  bool _looksLikeUid(String value) {
+    final v = value.trim();
+    if (v.length < 20 || v.length > 40) return false;
+    return RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(v) && !v.contains(' ');
+  }
+
+  String _displayNameFromProfile(Map<String, dynamic>? profile) {
+    if (profile == null) return '';
+    final direct = (profile['displayName'] ?? profile['name'] ?? '').toString().trim();
+    if (direct.isNotEmpty) return direct;
+    final first = (profile['firstName'] ?? '').toString().trim();
+    final last = (profile['lastName'] ?? '').toString().trim();
+    return [first, last].where((p) => p.isNotEmpty).join(' ').trim();
+  }
+
+  Future<void> _resolveActorNames() async {
+    final ids = widget.adjustments
+        .map((a) => (a.performedBy ?? '').trim())
+        .where((id) => id.isNotEmpty && _looksLikeUid(id) && !_actorNameCache.containsKey(id))
+        .toSet();
+    if (ids.isEmpty) return;
+    final updates = <String, String?>{};
+    await Future.wait(ids.map((id) async {
+      try {
+        final profile = await FirebaseService.getUserProfile(id);
+        final name = _displayNameFromProfile(profile);
+        updates[id] = name.isEmpty ? id : name;
+      } catch (_) {
+        updates[id] = id;
+      }
+    }));
+    if (!mounted) return;
+    setState(() {
+      _actorNameCache.addAll(updates);
+    });
+  }
+
+  String _actorLabel(String? performedBy) {
+    final raw = (performedBy ?? '').trim();
+    if (raw.isEmpty) return 'Unknown user';
+    if (_selfUid != null && raw == _selfUid) {
+      return (_selfName != null && _selfName!.trim().isNotEmpty) ? _selfName! : raw;
+    }
+    if (_selfEmail != null && raw.toLowerCase() == _selfEmail && (_selfName ?? '').trim().isNotEmpty) {
+      return _selfName!;
+    }
+    if (_looksLikeUid(raw)) return _actorNameCache[raw] ?? raw;
+    return raw;
   }
 
   @override
@@ -351,7 +446,7 @@ class _AdjustmentsScreenState extends State<AdjustmentsScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    '${_reasonLabel(adjustment.reasonCode)} • ${adjustment.performedBy ?? 'admin'}',
+                    '${_reasonLabel(adjustment.reasonCode)} | ${_actorLabel(adjustment.performedBy)}',
                     style: theme.textTheme.bodySmall,
                   ),
                   Text(

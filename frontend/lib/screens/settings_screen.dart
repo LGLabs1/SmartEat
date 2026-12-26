@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import '../config/app_version.dart';
 import '../services/attendance_settings_service.dart';
 import '../services/bluetooth_printer_service.dart';
@@ -32,10 +36,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // PosSettingsService)
   bool _receiptPrintingEnabled = false;
   bool _autoPrintReceiptEnabled = true;
+  bool _kitchenPrintingEnabled = false;
+  bool _autoPrintKitchenTicketEnabled = true;
   String _receiptFooter = 'Powered by SmartEat';
-  BluetoothPrinterDevice? _savedPrinter;
-  bool _printerConnected = false;
-  bool _printerLoading = false;
+  bool _tableSelectionEnabled = false;
+  int _tableCount = 0;
+  final TextEditingController _tableCountController = TextEditingController();
+  bool _gcashEnabled = false;
+  String _gcashAccountName = '';
+  String _gcashAccountNumber = '';
+  String _gcashQrBase64 = '';
+  bool _gcashBusy = false;
+  String _defaultPosView = PosSettings.defaultGridView;
+  final Map<PrinterRole, BluetoothPrinterDevice?> _savedPrinters = {
+    PrinterRole.counter: null,
+    PrinterRole.kitchen: null,
+  };
+  final Map<PrinterRole, bool> _printerConnected = {
+    PrinterRole.counter: false,
+    PrinterRole.kitchen: false,
+  };
+  final Map<PrinterRole, bool> _printerLoading = {
+    PrinterRole.counter: false,
+    PrinterRole.kitchen: false,
+  };
 
   // Attendance settings (eatery-wide, admin-write)
   double _fullDayHours = 8;
@@ -56,7 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _initialize() async {
     await Future.wait<void>([
       _loadPosSettings(),
-      _loadPrinter(),
+      _loadPrinters(),
       _loadAttendanceSettings(),
       _loadProfile(),
     ]);
@@ -67,6 +91,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _authProvider?.removeListener(_onAuthChanged);
+    _tableCountController.dispose();
     super.dispose();
   }
 
@@ -296,21 +321,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _receiptPrintingEnabled = settings.receiptPrintingEnabled;
         _autoPrintReceiptEnabled = settings.autoPrintReceiptEnabled;
+        _kitchenPrintingEnabled = settings.kitchenPrintingEnabled;
+        _autoPrintKitchenTicketEnabled = settings.autoPrintKitchenTicketEnabled;
         _receiptFooter = settings.receiptFooter;
+        _tableSelectionEnabled = settings.tableSelectionEnabled;
+        _tableCount = settings.tableCount;
+        _gcashEnabled = settings.gcashEnabled;
+        _gcashAccountName = settings.gcashAccountName;
+        _gcashAccountNumber = settings.gcashAccountNumber;
+        _gcashQrBase64 = settings.gcashQrBase64;
+        _defaultPosView = PosSettings.normalizeDefaultPosView(
+          settings.defaultPosView,
+        );
+        _tableCountController.text = '$_displayTableCount';
       });
     } catch (_) {
       // Defaults stay in effect; the section still renders.
     }
   }
 
+  int get _displayTableCount => _tableCount > 0 ? _tableCount : 5;
+
+  void _syncTableCountController() {
+    final next = '$_displayTableCount';
+    if (_tableCountController.text != next) {
+      _tableCountController.text = next;
+    }
+  }
+
+  void _setTableCountFromInput(String value) {
+    final parsed = int.tryParse(value.trim());
+    if (parsed == null || parsed < 1) return;
+    _updateReceiptSettings(tableCount: parsed);
+  }
+
   Future<void> _updateReceiptSettings({
     bool? receiptPrintingEnabled,
     bool? autoPrintReceiptEnabled,
+    bool? kitchenPrintingEnabled,
+    bool? autoPrintKitchenTicketEnabled,
     String? receiptFooter,
+    bool? tableSelectionEnabled,
+    int? tableCount,
+    bool? gcashEnabled,
+    String? gcashAccountName,
+    String? gcashAccountNumber,
+    String? gcashQrBase64,
+    String? defaultPosView,
   }) async {
     final previousEnabled = _receiptPrintingEnabled;
     final previousAutoPrint = _autoPrintReceiptEnabled;
+    final previousKitchenEnabled = _kitchenPrintingEnabled;
+    final previousAutoKitchen = _autoPrintKitchenTicketEnabled;
     final previousFooter = _receiptFooter;
+    final previousTableSelection = _tableSelectionEnabled;
+    final previousTableCount = _tableCount;
+    final previousGcashEnabled = _gcashEnabled;
+    final previousGcashName = _gcashAccountName;
+    final previousGcashNumber = _gcashAccountNumber;
+    final previousGcashQr = _gcashQrBase64;
+    final previousDefaultPosView = _defaultPosView;
     setState(() {
       if (receiptPrintingEnabled != null) {
         _receiptPrintingEnabled = receiptPrintingEnabled;
@@ -318,26 +388,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (autoPrintReceiptEnabled != null) {
         _autoPrintReceiptEnabled = autoPrintReceiptEnabled;
       }
+      if (kitchenPrintingEnabled != null) {
+        _kitchenPrintingEnabled = kitchenPrintingEnabled;
+      }
+      if (autoPrintKitchenTicketEnabled != null) {
+        _autoPrintKitchenTicketEnabled = autoPrintKitchenTicketEnabled;
+      }
       if (receiptFooter != null) {
         _receiptFooter = receiptFooter.trim();
       }
+      if (tableSelectionEnabled != null) {
+        _tableSelectionEnabled = tableSelectionEnabled;
+      }
+      if (tableCount != null) {
+        _tableCount = PosSettings.normalizeTableCount(tableCount);
+      }
+      if (gcashEnabled != null) _gcashEnabled = gcashEnabled;
+      if (gcashAccountName != null) _gcashAccountName = gcashAccountName.trim();
+      if (gcashAccountNumber != null) {
+        _gcashAccountNumber = gcashAccountNumber.trim();
+      }
+      if (gcashQrBase64 != null) _gcashQrBase64 = gcashQrBase64.trim();
+      if (defaultPosView != null) {
+        _defaultPosView = PosSettings.normalizeDefaultPosView(defaultPosView);
+      }
+      if (!_tableSelectionEnabled) {
+        _tableCount = 0;
+      }
     });
+    _syncTableCountController();
     try {
       await PosSettingsService.save(PosSettings(
         receiptPrintingEnabled: _receiptPrintingEnabled,
         autoPrintReceiptEnabled: _autoPrintReceiptEnabled,
+        kitchenPrintingEnabled: _kitchenPrintingEnabled,
+        autoPrintKitchenTicketEnabled: _autoPrintKitchenTicketEnabled,
         receiptFooter: _receiptFooter,
+        tableSelectionEnabled: _tableSelectionEnabled,
+        tableCount: _tableCount,
+        gcashEnabled: _gcashEnabled,
+        gcashAccountName: _gcashAccountName,
+        gcashAccountNumber: _gcashAccountNumber,
+        gcashQrBase64: _gcashQrBase64,
+        defaultPosView: _defaultPosView,
       ));
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _receiptPrintingEnabled = previousEnabled;
         _autoPrintReceiptEnabled = previousAutoPrint;
+        _kitchenPrintingEnabled = previousKitchenEnabled;
+        _autoPrintKitchenTicketEnabled = previousAutoKitchen;
         _receiptFooter = previousFooter;
+        _tableSelectionEnabled = previousTableSelection;
+        _tableCount = previousTableCount;
+        _gcashEnabled = previousGcashEnabled;
+        _gcashAccountName = previousGcashName;
+        _gcashAccountNumber = previousGcashNumber;
+        _gcashQrBase64 = previousGcashQr;
+        _defaultPosView = previousDefaultPosView;
+        _syncTableCountController();
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('Could not save the receipt setting. Try again.')),
+            content: Text('Could not save the POS setting. Try again.')),
       );
     }
   }
@@ -378,63 +492,174 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _loadPrinter() async {
+  Future<void> _editGcashAccount() async {
+    final nameController = TextEditingController(text: _gcashAccountName);
+    final numberController = TextEditingController(text: _gcashAccountNumber);
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('GCash account details'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameController,
+              decoration: const InputDecoration(
+                labelText: 'Account name',
+                hintText: 'e.g. Juan Dela Cruz',
+              ),
+              textCapitalization: TextCapitalization.words,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: numberController,
+              decoration: const InputDecoration(
+                labelText: 'GCash number',
+                hintText: '09XXXXXXXXX',
+              ),
+              keyboardType: TextInputType.phone,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, {
+              'name': nameController.text,
+              'number': numberController.text,
+            }),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    nameController.dispose();
+    numberController.dispose();
+    if (result == null || !mounted) return;
+    await _updateReceiptSettings(
+      gcashAccountName: result['name'],
+      gcashAccountNumber: result['number'],
+    );
+  }
+
+  Future<void> _pickGcashQr() async {
+    if (_gcashBusy) return;
+    setState(() => _gcashBusy = true);
     try {
-      final saved = await BluetoothPrinterService.loadSavedPrinter();
-      var connected = false;
-      if (saved != null) {
-        connected = await BluetoothPrinterService.isConnected(saved.address);
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 512,
+        maxHeight: 512,
+        imageQuality: 70,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      final encoded = base64Encode(bytes);
+      if (encoded.length > 700000) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'QR image is too large. Please choose a smaller or cropped screenshot.'),
+          ),
+        );
+        return;
       }
-      if (!mounted) return;
-      setState(() {
-        _savedPrinter = saved;
-        _printerConnected = connected;
-        _printerLoading = false;
-      });
+      await _updateReceiptSettings(gcashQrBase64: encoded);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _printerLoading = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not load QR image. Try again.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _gcashBusy = false);
     }
   }
 
-  Future<void> _openPrinterPicker() async {
+  Future<void> _removeGcashQr() async {
+    await _updateReceiptSettings(gcashQrBase64: '');
+  }
+
+  Future<void> _loadPrinters() async {
+    try {
+      final saved = await BluetoothPrinterService.loadAllSavedPrinters();
+      final results = await Future.wait(<Future<bool>>[
+        for (final role in PrinterRole.values)
+          saved[role] == null
+              ? Future<bool>.value(false)
+              : BluetoothPrinterService.isConnected(saved[role]!.address),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        for (var i = 0; i < PrinterRole.values.length; i++) {
+          final role = PrinterRole.values[i];
+          _savedPrinters[role] = saved[role];
+          _printerConnected[role] = results[i];
+          _printerLoading[role] = false;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        for (final role in PrinterRole.values) {
+          _printerLoading[role] = false;
+        }
+      });
+    }
+  }
+
+  Future<void> _openPrinterPicker(PrinterRole role) async {
+    final otherRole = role == PrinterRole.counter
+        ? PrinterRole.kitchen
+        : PrinterRole.counter;
     final selected = await showBluetoothPrinterSheet(
       context,
-      savedPrinter: _savedPrinter,
+      role: role,
+      savedPrinter: _savedPrinters[role],
+      otherSavedPrinter: _savedPrinters[otherRole],
     );
     if (selected == null || !mounted) return;
     final connected =
         await BluetoothPrinterService.isConnected(selected.address);
     if (!mounted) return;
     setState(() {
-      _savedPrinter = selected;
-      _printerConnected = connected;
-      _printerLoading = false;
+      _savedPrinters[role] = selected;
+      _printerConnected[role] = connected;
+      _printerLoading[role] = false;
     });
     if (connected) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Connected to ${selected.displayName}')),
+        SnackBar(
+            content: Text(
+                'Connected ${role.label.toLowerCase()} printer to ${selected.displayName}')),
       );
     }
   }
 
-  Future<void> _disconnectPrinter() async {
-    final printer = _savedPrinter;
+  Future<void> _disconnectPrinter(PrinterRole role) async {
+    final printer = _savedPrinters[role];
     if (printer == null) return;
-    setState(() => _printerLoading = true);
+    setState(() => _printerLoading[role] = true);
     final disconnected =
         await BluetoothPrinterService.disconnect(printer.address);
     if (!mounted) return;
     setState(() {
-      _printerConnected = disconnected ? false : _printerConnected;
-      _printerLoading = false;
+      _printerConnected[role] =
+          disconnected ? false : (_printerConnected[role] ?? false);
+      _printerLoading[role] = false;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           disconnected
-              ? 'Printer disconnected'
-              : 'Could not disconnect the printer',
+              ? '${role.label} printer disconnected'
+              : 'Could not disconnect the ${role.label.toLowerCase()} printer',
         ),
       ),
     );
@@ -520,62 +745,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
           actions: const [SageHeaderButton(), SizedBox(width: 8)],
         ),
         body: _isLoading
-            ? const SkeletonSettings(
-                showIntro: false, toggleCounts: const [1, 1, 2, 2, 2, 2])
-            : ListView(
-                padding: const EdgeInsets.fromLTRB(
-                  AppTheme.pagePadding,
-                  8,
-                  AppTheme.pagePadding,
-                  32,
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 880),
+                  child: const SkeletonSettings(
+                    showIntro: false,
+                    toggleCounts: [1, 1, 2, 2, 2, 2],
+                  ),
                 ),
-                children: [
-                  if (_isAdmin) ...[
-                    _buildSectionHeader('Eatery Details'),
-                    _buildEateryDetailsCard(),
-                    const SizedBox(height: 24),
-                  ],
-
-                  // Notification Settings Section
-                  _buildSectionHeader('Notifications'),
-                  _buildNotificationSettingsCard(),
-                  if (_isAdmin) ...[
-                    const SizedBox(height: 24),
-                    _buildSectionHeader('SMS Alerts'),
-                    _buildSmsSettingsCard(),
-                  ],
-                  if (_isAdmin) ...[
-                    const SizedBox(height: 24),
-                    _buildSectionHeader('Attendance'),
-                    _buildAttendanceSettingsCard(),
-                  ],
-                  const SizedBox(height: 24),
-
-                  // Receipt Printing Section
-                  _buildSectionHeader('Receipt & POS'),
-                  _buildReceiptPrintingCard(),
-                  const SizedBox(height: 24),
-
-                  // About Section
-                  _buildSectionHeader('About'),
-                  _buildAboutCard(),
-                ],
+              )
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 880),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppTheme.pagePadding,
+                      8,
+                      AppTheme.pagePadding,
+                      32,
+                    ),
+                    children: [
+                      if (_isAdmin) ...[
+                        _buildSectionHeader('Eatery Details'),
+                        _buildEateryDetailsCard(),
+                        const SizedBox(height: 28),
+                      ],
+                      _buildSectionHeader('Notifications'),
+                      _buildNotificationSettingsCard(),
+                      if (_isAdmin) ...[
+                        const SizedBox(height: 28),
+                        _buildSectionHeader('SMS Alerts'),
+                        _buildSmsSettingsCard(),
+                        const SizedBox(height: 28),
+                        _buildSectionHeader('Attendance'),
+                        _buildAttendanceSettingsCard(),
+                      ],
+                      const SizedBox(height: 28),
+                      _buildSectionHeader('POS & Payments'),
+                      ..._buildPosSectionCards(),
+                      const SizedBox(height: 28),
+                      _buildSectionHeader('About'),
+                      _buildAboutCard(),
+                    ],
+                  ),
+                ),
               ),
       ),
     );
   }
 
   Widget _buildEateryDetailsCard() {
-    final scheme = Theme.of(context).colorScheme;
     final details = _eateryDetails;
-    return Card(
-      elevation: 0,
-      color: scheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(color: scheme.outline.withValues(alpha: 0.25)),
-      ),
-      child: Column(
+    return _settingsCard(
+      Column(
         children: [
           ListTile(
             leading: const Icon(Icons.storefront_outlined),
@@ -624,7 +846,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     )
                   : IconButton(
                       tooltip: 'Edit eatery address',
-                      onPressed: details == null ? null : _editEateryAddress,
+                      onPressed: _editEateryAddress,
                       icon: const Icon(Icons.edit_outlined),
                     ),
             ),
@@ -636,14 +858,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildNotificationSettingsCard() {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      color: scheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(color: scheme.outline.withValues(alpha: 0.25)),
-      ),
-      child: ListTile(
+    return _settingsCard(
+      ListTile(
         leading: Container(
           width: 40,
           height: 40,
@@ -663,16 +879,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _buildSmsSettingsCard() {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: ListTile(
+    return _settingsCard(
+      ListTile(
         leading: const Icon(Icons.sms_outlined),
         title: const Text('SMS Alerts'),
         subtitle:
@@ -688,16 +896,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final graceOptions = <int>{0, 5, 10, 15, 20, 30, _graceMinutes}.toList()
       ..sort();
 
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
+    return _settingsCard(
+      Column(
         children: [
           ListTile(
             leading: const Icon(Icons.schedule),
@@ -791,19 +991,161 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildReceiptPrintingCard() {
+  List<Widget> _buildPosSectionCards() {
+    return [
+      _buildPosDisplayCard(),
+      const SizedBox(height: 12),
+      _buildReceiptPrintingCard(),
+      const SizedBox(height: 12),
+      _buildKitchenPrintingCard(),
+      const SizedBox(height: 12),
+      _buildGcashPaymentCard(),
+      const SizedBox(height: 12),
+      _buildBluetoothPrintersCard(),
+    ];
+  }
+
+  Widget _buildPosDisplayCard() {
     final scheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
-        ),
-      ),
-      child: Column(
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          _cardHeader(
+            Icons.dashboard_outlined,
+            'POS display',
+            subtitle: 'Default catalog view and table setup for staff',
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Default POS view',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Staff can still switch views in POS',
+                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 10),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: PosSettings.defaultGridView,
+                      label: Text('Grid view'),
+                      icon: Icon(Icons.grid_view_outlined, size: 18),
+                    ),
+                    ButtonSegment(
+                      value: PosSettings.defaultListView,
+                      label: Text('List view'),
+                      icon: Icon(Icons.view_list_outlined, size: 18),
+                    ),
+                  ],
+                  selected: {_defaultPosView},
+                  onSelectionChanged: (selection) => _updateReceiptSettings(
+                    defaultPosView: selection.first,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Enable table selection'),
+            subtitle: const Text(
+                'Staff must pick a table or Takeout before creating an order'),
+            value: _tableSelectionEnabled,
+            onChanged: (value) => _updateReceiptSettings(
+              tableSelectionEnabled: value,
+              tableCount: value ? _displayTableCount : _tableCount,
+            ),
+            secondary: const Icon(Icons.table_restaurant_outlined),
+          ),
+          if (_tableSelectionEnabled) ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.format_list_numbered),
+              title: const Text('Number of tables'),
+              subtitle: const Text('Tables are numbered 1 to N'),
+              trailing: SizedBox(
+                width: 116,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 30,
+                        height: 30,
+                      ),
+                      icon: const Icon(Icons.remove_circle_outline),
+                      tooltip: 'Fewer tables',
+                      onPressed: _displayTableCount <= 1
+                          ? null
+                          : () => _updateReceiptSettings(
+                                tableCount: _displayTableCount - 1,
+                              ),
+                    ),
+                    SizedBox(
+                      width: 42,
+                      child: TextField(
+                        controller: _tableCountController,
+                        keyboardType: TextInputType.number,
+                        textAlign: TextAlign.center,
+                        textInputAction: TextInputAction.done,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(3),
+                        ],
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          contentPadding: EdgeInsets.symmetric(vertical: 6),
+                          border: InputBorder.none,
+                        ),
+                        onChanged: _setTableCountFromInput,
+                        onSubmitted: _setTableCountFromInput,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 30,
+                        height: 30,
+                      ),
+                      icon: const Icon(Icons.add_circle_outline),
+                      tooltip: 'More tables',
+                      onPressed: _displayTableCount >= PosSettings.maxTableCount
+                          ? null
+                          : () => _updateReceiptSettings(
+                                tableCount: _displayTableCount + 1,
+                              ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReceiptPrintingCard() {
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _cardHeader(
+            Icons.print_outlined,
+            'Receipt printing',
+            subtitle: 'Customer receipts printed from the POS cart',
+          ),
+          const Divider(height: 1),
           SwitchListTile(
             title: const Text('Enable Receipt Printing'),
             subtitle: const Text(
@@ -831,70 +1173,182 @@ class _SettingsScreenState extends State<SettingsScreen> {
             trailing: const Icon(Icons.edit_outlined),
             onTap: _editReceiptFooter,
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKitchenPrintingCard() {
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _cardHeader(
+            Icons.kitchen_outlined,
+            'Kitchen tickets',
+            subtitle: 'Send order tickets to the kitchen printer',
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Enable Kitchen Ticket Printing'),
+            subtitle: const Text(
+                'Allows staff to connect a kitchen printer and print order tickets'),
+            value: _kitchenPrintingEnabled,
+            onChanged: (value) =>
+                _updateReceiptSettings(kitchenPrintingEnabled: value),
+            secondary: const Icon(Icons.restaurant_menu_outlined),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Auto-print kitchen tickets'),
+            subtitle: const Text(
+                'Print a kitchen ticket as soon as an order is created'),
+            value: _autoPrintKitchenTicketEnabled,
+            onChanged: (value) =>
+                _updateReceiptSettings(autoPrintKitchenTicketEnabled: value),
+            secondary: const Icon(Icons.kitchen_outlined),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildGcashPaymentCard() {
+    final scheme = Theme.of(context).colorScheme;
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _cardHeader(
+            Icons.account_balance_wallet_outlined,
+            'GCash payment',
+            subtitle: 'No-cost static QR shown at checkout',
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Enable GCash payment'),
+            subtitle: const Text(
+                'Show static GCash QR at checkout (customer enters amount; verify in GCash app)'),
+            value: _gcashEnabled,
+            onChanged: (value) => _updateReceiptSettings(gcashEnabled: value),
+            secondary: const Icon(Icons.account_balance_wallet_outlined),
+          ),
           const Divider(height: 1),
           ListTile(
-            leading: const Icon(Icons.bluetooth),
-            title: const Text('Bluetooth Printer'),
+            leading: const Icon(Icons.badge_outlined),
+            title: const Text('GCash account'),
             subtitle: Text(
-              _savedPrinter == null
-                  ? 'No printer selected'
-                  : '${_savedPrinter!.displayName}\n${_savedPrinter!.address}',
+              (_gcashAccountName.isEmpty && _gcashAccountNumber.isEmpty)
+                  ? 'Set account name and number'
+                  : '${_gcashAccountName.isEmpty ? 'No name' : _gcashAccountName} \u2022 ${_gcashAccountNumber.isEmpty ? 'No number' : _gcashAccountNumber}',
             ),
-            isThreeLine: _savedPrinter != null,
-            trailing: _printerLoading
+            trailing: const Icon(Icons.edit_outlined),
+            onTap: _editGcashAccount,
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.qr_code_2_outlined),
+            title: const Text('GCash QR image'),
+            subtitle: Text(_gcashQrBase64.isEmpty
+                ? 'Upload the static QR from your GCash app'
+                : 'QR image saved (auto-compressed)'),
+            trailing: _gcashBusy
                 ? const SizedBox(
                     width: 20,
                     height: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: _printerConnected
-                          ? AppTheme.sageSuccess.withValues(alpha: 0.12)
-                          : scheme.surfaceVariant.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: _printerConnected
-                            ? AppTheme.sageSuccess.withValues(alpha: 0.35)
-                            : scheme.outline.withValues(alpha: 0.3),
+                : Wrap(
+                    spacing: 4,
+                    children: [
+                      TextButton(
+                        onPressed: _pickGcashQr,
+                        child: Text(
+                            _gcashQrBase64.isEmpty ? 'Upload' : 'Replace'),
                       ),
-                    ),
-                    child: Text(
-                      _printerConnected
-                          ? 'Connected'
-                          : (_savedPrinter == null ? 'Not Connected' : 'Saved'),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: _printerConnected
-                            ? AppTheme.sageSuccess
-                            : scheme.onSurface.withValues(alpha: 0.7),
-                      ),
-                    ),
+                      if (_gcashQrBase64.isNotEmpty)
+                        TextButton(
+                            onPressed: _removeGcashQr,
+                            child: const Text('Remove')),
+                    ],
                   ),
           ),
+          if (_gcashQrBase64.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Builder(builder: (_) {
+                  try {
+                    final bytes = base64Decode(_gcashQrBase64);
+                    return Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.memory(
+                          bytes,
+                          width: 140,
+                          height: 140,
+                          fit: BoxFit.contain,
+                          errorBuilder: (_, __, ___) =>
+                              const SizedBox.shrink(),
+                        ),
+                      ),
+                    );
+                  } catch (_) {
+                    return const SizedBox.shrink();
+                  }
+                }),
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
             child: Row(
               children: [
+                Icon(Icons.info_outline,
+                    size: 15, color: scheme.onSurface.withValues(alpha: 0.6)),
+                const SizedBox(width: 6),
                 Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _printerLoading ? null : _openPrinterPicker,
-                    icon: const Icon(Icons.bluetooth_searching, size: 18),
-                    label: const Text('Search Bluetooth Devices'),
+                  child: Text(
+                    'No-cost manual flow: static QR cannot pre-fill amount. Customer enters the total; verify payment in GCash before confirming the order.',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurface.withValues(alpha: 0.6)),
                   ),
                 ),
-                if (_printerConnected && _savedPrinter != null) ...[
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: _printerLoading ? null : _disconnectPrinter,
-                    child: const Text('Disconnect'),
-                  ),
-                ],
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBluetoothPrintersCard() {
+    final scheme = Theme.of(context).colorScheme;
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _cardHeader(
+            Icons.bluetooth,
+            'Bluetooth printers',
+            subtitle: 'Pair a counter printer and a kitchen printer',
+          ),
+          const Divider(height: 1),
+          _buildPrinterSetupSection(
+            PrinterRole.counter,
+            description: 'Customer receipts, reports, and purchase lists',
+          ),
+          const Divider(height: 1),
+          _buildPrinterSetupSection(
+            PrinterRole.kitchen,
+            description: 'Order tickets printed when an order is created',
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -905,7 +1359,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Connects this device directly to the printer over Bluetooth.',
+                    'Pair both printers in Android Bluetooth settings, then connect each role on this device.',
                     style: TextStyle(
                       fontSize: 12,
                       color: scheme.onSurface.withValues(alpha: 0.6),
@@ -920,17 +1374,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _buildAboutCard() {
-    return Card(
-      elevation: 0,
-      color: Theme.of(context).colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
-        side: BorderSide(
-          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.25),
+  Widget _buildPrinterSetupSection(
+    PrinterRole role, {
+    required String description,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final saved = _savedPrinters[role];
+    final connected = _printerConnected[role] == true;
+    final loading = _printerLoading[role] == true;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ListTile(
+          leading: Icon(
+            role == PrinterRole.kitchen
+                ? Icons.restaurant_outlined
+                : Icons.bluetooth,
+          ),
+          title: Text('${role.label} Bluetooth Printer'),
+          subtitle: Text(
+            saved == null
+                ? description
+                : '${saved.displayName}\n${saved.address}',
+          ),
+          isThreeLine: saved != null,
+          trailing: loading
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: connected
+                        ? AppTheme.sageSuccess.withValues(alpha: 0.12)
+                        : scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: connected
+                          ? AppTheme.sageSuccess.withValues(alpha: 0.35)
+                          : scheme.outline.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Text(
+                    connected
+                        ? 'Connected'
+                        : (saved == null ? 'Not Connected' : 'Saved'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: connected
+                          ? AppTheme.sageSuccess
+                          : scheme.onSurface.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ),
         ),
-      ),
-      child: Column(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: loading ? null : () => _openPrinterPicker(role),
+                  icon: const Icon(Icons.bluetooth_searching, size: 18),
+                  label: Text(
+                    'Search ${role.label} Printer',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              if (connected && saved != null) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: loading ? null : () => _disconnectPrinter(role),
+                  child: const Text('Disconnect'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAboutCard() {
+    return _settingsCard(
+      Column(
         children: [
           ListTile(
             leading: const Icon(Icons.info_outline),
@@ -961,10 +1494,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _settingsCard(Widget child) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      color: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppTheme.cardRadius),
+        side: BorderSide(color: scheme.outline.withValues(alpha: 0.25)),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _cardHeader(IconData icon, String title, {String? subtitle}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: AppTheme.sageAccent.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: AppTheme.sageAccent, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSectionHeader(String title) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, left: 4),
+      padding: const EdgeInsets.only(bottom: 10, left: 4),
       child: Text(
         title,
         style: TextStyle(

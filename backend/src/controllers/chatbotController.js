@@ -37,6 +37,103 @@ const GEMINI_TIMEOUT = Math.min(
   MAX_GEMINI_TIMEOUT_MS,
 );
 
+// App-defined daily budget for the Sage health bar (Gemini API does not expose
+// remaining quota). Set to 0 to disable a limit and show usage-only health.
+const SAGE_DAILY_TOKEN_BUDGET = Math.max(
+  0,
+  parseInt(process.env.SAGE_DAILY_TOKEN_BUDGET, 10) || 250000,
+);
+const SAGE_DAILY_REQUEST_BUDGET = Math.max(
+  0,
+  parseInt(process.env.SAGE_DAILY_REQUEST_BUDGET, 10) || 250,
+);
+
+const usageState = {
+  date: '',
+  promptTokens: 0,
+  completionTokens: 0,
+  totalTokens: 0,
+  requests: 0,
+  errors: 0,
+  lastError: null,
+  lastSuccessAt: null,
+};
+
+const utcDateKey = () => new Date().toISOString().slice(0, 10);
+
+const ensureUsageDate = () => {
+  const today = utcDateKey();
+  if (usageState.date !== today) {
+    usageState.date = today;
+    usageState.promptTokens = 0;
+    usageState.completionTokens = 0;
+    usageState.totalTokens = 0;
+    usageState.requests = 0;
+    usageState.errors = 0;
+    usageState.lastError = null;
+  }
+};
+
+const recordUsage = (usageMetadata) => {
+  ensureUsageDate();
+  usageState.requests += 1;
+  const prompt = Number(usageMetadata?.promptTokenCount || 0);
+  const completion = Number(usageMetadata?.candidatesTokenCount || 0);
+  const total = Number(usageMetadata?.totalTokenCount || prompt + completion || 0);
+  usageState.promptTokens += prompt;
+  usageState.completionTokens += completion;
+  usageState.totalTokens += total;
+  usageState.lastSuccessAt = new Date().toISOString();
+  usageState.lastError = null;
+};
+
+const recordUsageError = (code) => {
+  ensureUsageDate();
+  usageState.errors += 1;
+  usageState.lastError = code || 'error';
+};
+
+const buildHealthSnapshot = (overrides = {}) => {
+  ensureUsageDate();
+  const tokenBudget = SAGE_DAILY_TOKEN_BUDGET;
+  const requestBudget = SAGE_DAILY_REQUEST_BUDGET;
+  const remainingTokens = tokenBudget > 0 ? Math.max(0, tokenBudget - usageState.totalTokens) : null;
+  const remainingRequests = requestBudget > 0 ? Math.max(0, requestBudget - usageState.requests) : null;
+  const tokenUsagePercent = tokenBudget > 0 ? Math.min(100, (usageState.totalTokens / tokenBudget) * 100) : null;
+  const requestUsagePercent = requestBudget > 0 ? Math.min(100, (usageState.requests / requestBudget) * 100) : null;
+  const budgetPercentUsed = Math.max(tokenUsagePercent || 0, requestUsagePercent || 0);
+  const online = overrides.online !== false && !SAGE_DISABLED && !!GEMINI_API_KEY;
+  let status = 'good';
+  if (!online) status = 'offline';
+  else if (budgetPercentUsed >= 90) status = 'critical';
+  else if (budgetPercentUsed >= 70 || usageState.errors > 0) status = 'warn';
+
+  return {
+    status,
+    provider: 'gemini',
+    model: GEMINI_MODEL,
+    demoDisabled: SAGE_DISABLED,
+    budget: {
+      window: 'daily',
+      date: usageState.date,
+      tokenLimit: tokenBudget > 0 ? tokenBudget : null,
+      requestLimit: requestBudget > 0 ? requestBudget : null,
+      tokensUsed: usageState.totalTokens,
+      promptTokensUsed: usageState.promptTokens,
+      completionTokensUsed: usageState.completionTokens,
+      requestsUsed: usageState.requests,
+      tokensRemaining: remainingTokens,
+      requestsRemaining: remainingRequests,
+      tokenUsagePercent,
+      requestUsagePercent,
+    },
+    errorsToday: usageState.errors,
+    lastError: usageState.lastError,
+    lastSuccessAt: usageState.lastSuccessAt,
+    ...overrides,
+  };
+};
+
 // ---------------------------------------------------------------------------
 // Gemini request helpers (used by both the blocking and streaming paths)
 // ---------------------------------------------------------------------------
@@ -239,7 +336,6 @@ COMMON RESTAURANT LANGUAGE (your interpretation):
 - low stock, running short, about to run out = stock at or below its minimum.
 - COGS may be Actual (from sale-consumption stock movements) or Estimated (fallback from recipe/menu costing). Use the label shown; never guess Actual COGS.
 - Gross Margin (by Menu Costing) is separate from Actual COGS. Do not conflate them.
-- Discounts, gross sales, and net sales should be discussed only from snapshot values; if missing/unavailable, say so clearly.
 - Net profit/profit margin/operating expenses are valid only when shown in the snapshot and must be explained with their COGS source.
 - Forecast ingredient cost/profit are estimates unless explicitly marked actual.`;
 
@@ -358,7 +454,7 @@ exports.chat = async (req, res) => {
       const cached = getFromCache(getCacheKey(eateryId, message, context));
       if (cached) {
         console.log(`[Sage] ✓ Cache hit for: "${message.substring(0, 50)}"`);
-        return res.json({ success: true, response: cached, cached: true, model: GEMINI_MODEL, timestamp: new Date().toISOString() });
+        return res.json({ success: true, response: cached, cached: true, model: GEMINI_MODEL, timestamp: new Date().toISOString(), health: buildHealthSnapshot() });
       }
     }
 
@@ -380,23 +476,28 @@ exports.chat = async (req, res) => {
       { headers: geminiHeaders(), timeout: GEMINI_TIMEOUT }
     );
 
+    recordUsage(geminiRes.data?.usageMetadata);
+
     const reply = extractGeminiText(geminiRes.data).trim();
     if (!reply) {
+      recordUsageError('empty_response');
       return res.status(502).json({
         error: 'empty_response',
         message: 'Sage could not form a reliable response from the AI service.',
+        health: buildHealthSnapshot({ lastError: 'empty_response' }),
       });
     }
 
     if (eateryId) setCache(getCacheKey(eateryId, message, context), reply);
 
-    res.json({ success: true, response: reply, model: GEMINI_MODEL, cached: false, timestamp: new Date().toISOString() });
+    res.json({ success: true, response: reply, model: GEMINI_MODEL, cached: false, timestamp: new Date().toISOString(), health: buildHealthSnapshot() });
 
   } catch (error) {
     console.error('[Sage] Chat error:', error.code || error.message);
     if (error.status === 403) return tenantErrorResponse(res, error);
     const mapped = mapGeminiError(error);
-    res.status(mapped.status).json({ error: mapped.error, message: mapped.message });
+    recordUsageError(mapped.error);
+    res.status(mapped.status).json({ error: mapped.error, message: mapped.message, health: buildHealthSnapshot({ online: mapped.error !== 'gemini_unreachable', lastError: mapped.error }) });
   }
 };
 
@@ -430,7 +531,7 @@ exports.chatStream = async (req, res) => {
 
   if (SAGE_DISABLED) {
     send({ type: 'token', text: SAGE_DISABLED_MESSAGE });
-    send({ type: 'done', cached: false, model: null, demoDisabled: true, timestamp: new Date().toISOString() });
+    send({ type: 'done', cached: false, model: null, demoDisabled: true, timestamp: new Date().toISOString(), health: buildHealthSnapshot({ online: false, status: 'disabled' }) });
     return res.end();
   }
 
@@ -456,7 +557,7 @@ exports.chatStream = async (req, res) => {
       if (cached) {
         console.log(`[Sage] ✓ Cache hit (stream) for: "${message.substring(0, 50)}"`);
         send({ type: 'token', text: cached });
-        send({ type: 'done', cached: true, model: GEMINI_MODEL, timestamp: new Date().toISOString() });
+        send({ type: 'done', cached: true, model: GEMINI_MODEL, timestamp: new Date().toISOString(), health: buildHealthSnapshot() });
         return res.end();
       }
     }
@@ -491,6 +592,7 @@ exports.chatStream = async (req, res) => {
         } catch (_) {
           continue; // ignore malformed partials
         }
+        if (parsed?.usageMetadata) recordUsage(parsed.usageMetadata);
         const token = extractGeminiText(parsed);
         if (token) {
           full += token;
@@ -502,26 +604,29 @@ exports.chatStream = async (req, res) => {
     geminiRes.data.on('error', (err) => {
       console.error('[Sage] Stream error:', err.message);
       const mapped = mapGeminiError(err);
-      send({ type: 'error', error: mapped.error, message: mapped.message });
+      recordUsageError(mapped.error);
+      send({ type: 'error', error: mapped.error, message: mapped.message, health: buildHealthSnapshot({ online: mapped.error !== 'gemini_unreachable', lastError: mapped.error }) });
       res.end();
     });
 
     geminiRes.data.on('end', () => {
       const reply = full.trim();
       if (!reply) {
-        send({ type: 'error', error: 'empty_response', message: 'Sage could not form a reliable response from the AI service.' });
+        recordUsageError('empty_response');
+        send({ type: 'error', error: 'empty_response', message: 'Sage could not form a reliable response from the AI service.', health: buildHealthSnapshot({ lastError: 'empty_response' }) });
         return res.end();
       }
       if (eateryId) setCache(getCacheKey(eateryId, message, context), reply);
-      send({ type: 'done', cached: false, model: GEMINI_MODEL, timestamp: new Date().toISOString() });
+      send({ type: 'done', cached: false, model: GEMINI_MODEL, timestamp: new Date().toISOString(), health: buildHealthSnapshot() });
       res.end();
     });
 
   } catch (error) {
     console.error('[Sage] Chat stream error:', error.code || error.message);
     const mapped = mapGeminiError(error);
+    recordUsageError(mapped.error);
     // Headers are already sent, so report the failure as an SSE error event.
-    send({ type: 'error', error: mapped.error, message: mapped.message });
+    send({ type: 'error', error: mapped.error, message: mapped.message, health: buildHealthSnapshot({ online: mapped.error !== 'gemini_unreachable', lastError: mapped.error }) });
     res.end();
   }
 };
@@ -544,6 +649,7 @@ exports.getStatus = async (req, res) => {
       hasModel: false,
       demoDisabled: true,
       message: SAGE_DISABLED_MESSAGE,
+      health: buildHealthSnapshot({ online: false, status: 'disabled' }),
     });
   }
   if (!GEMINI_API_KEY) {
@@ -556,6 +662,7 @@ exports.getStatus = async (req, res) => {
       hasModel: false,
       error: 'gemini_not_configured',
       message: 'The Gemini API key is not set. Set GEMINI_API_KEY on the server.',
+      health: buildHealthSnapshot({ online: false, status: 'not_configured' }),
     });
   }
   try {
@@ -574,6 +681,7 @@ exports.getStatus = async (req, res) => {
       hasModel: names.includes(GEMINI_MODEL),
       availableModels: names,
       baseUrl: GEMINI_BASE_URL,
+      health: buildHealthSnapshot({ online: true, status: 'online' }),
     });
   } catch (error) {
     // Distinguish "bad key" from "quota" from "unreachable" so the client can
@@ -582,17 +690,20 @@ exports.getStatus = async (req, res) => {
     const invalidKey = httpStatus === 401 || httpStatus === 403;
     const quota = httpStatus === 429;
     const timedOut = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT';
+    const reason = invalidKey ? 'invalid_key' : quota ? 'quota' : timedOut ? 'timeout' : 'unreachable';
+    const errorCode = invalidKey ? 'gemini_invalid_key'
+      : quota ? 'gemini_quota'
+      : timedOut ? 'ai_timeout'
+      : 'gemini_unreachable';
+    recordUsageError(errorCode);
     res.status(503).json({
-      status: invalidKey ? 'invalid_key' : quota ? 'quota' : timedOut ? 'timeout' : 'unreachable',
+      status: reason,
       ollamaRunning: false,
       online: false,
       provider: 'gemini',
       model: GEMINI_MODEL,
       hasModel: false,
-      error: invalidKey ? 'gemini_invalid_key'
-           : quota ? 'gemini_quota'
-           : timedOut ? 'ai_timeout'
-           : 'gemini_unreachable',
+      error: errorCode,
       message: invalidKey
         ? 'The Gemini API key is missing or invalid.'
         : quota
@@ -601,6 +712,7 @@ exports.getStatus = async (req, res) => {
             ? 'The Gemini API did not respond in time.'
             : `Cannot reach the Gemini API at ${GEMINI_BASE_URL}.`,
       detail: error.message,
+      health: buildHealthSnapshot({ online: false, status: reason, lastError: errorCode }),
     });
   }
 };

@@ -2750,7 +2750,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                       title: 'Net Sales (Month)',
                       value: _currency.format(mtdSales.netSales),
                       subtitle:
-                          'Gross ${_currency.format(mtdSales.grossSales)} · Disc ${_currency.format(mtdSales.discounts)} · ${revGrowth >= 0 ? '+' : ''}${revGrowth.toStringAsFixed(1)}% vs prev · ${mtdSales.ordersCount} orders · AOV ${_currency.format(mtdSales.averageOrderValue)}',
+                          'Gross ${_currency.format(mtdSales.grossSales)} · ${revGrowth >= 0 ? '+' : ''}${revGrowth.toStringAsFixed(1)}% vs prev · ${mtdSales.ordersCount} orders · AOV ${_currency.format(mtdSales.averageOrderValue)}',
                       icon: Icons.payments,
                       color: AppTheme.sageSuccess,
                       trend: revGrowth >= 0

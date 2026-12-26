@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../../../../models/inventory_item.dart';
+import '../../domain/services/unit_conversion.dart';
 
 class InventoryTable extends StatefulWidget {
   final List<InventoryItem> items;
@@ -162,10 +163,12 @@ class _InventoryTableState extends State<InventoryTable> {
                 cells: [
                   DataCell(Text(item.name)),
                   DataCell(Text(item.category)),
-                  DataCell(Text(item.unit)),
+                  DataCell(Text(
+                    UnitConversion.definitionFor(item.unit)?.label ?? item.unit,
+                  )),
                   DataCell(Text('₱' + item.unitCost.toStringAsFixed(2))),
                   DataCell(
-                    Text(item.currentStock.toString() + item.unit,
+                    Text('${UnitConversion.formatNumber(item.currentStock)} ${item.unit}',
                         style: stockStyle),
                   ),
                   DataCell(

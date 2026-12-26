@@ -47,9 +47,9 @@ class _PurchaseDialogState extends State<PurchaseDialog> {
                   controller: _qtyController,
                   decoration:
                       const InputDecoration(labelText: 'Quantity (base)'),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                    FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$"))
                   ],
                   validator: (v) => v == null ||
                           double.tryParse(v) == null ||
@@ -61,9 +61,9 @@ class _PurchaseDialogState extends State<PurchaseDialog> {
                   controller: _costController,
                   decoration:
                       const InputDecoration(labelText: 'Unit Cost per Base'),
-                  keyboardType: TextInputType.number,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
+                    FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$"))
                   ],
                   validator: (v) => v == null ||
                           double.tryParse(v) == null ||

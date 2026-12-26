@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:smarteat/models/inventory_item.dart';
 import 'package:smarteat/theme.dart';
 import '../../data/models/stock_adjustment.dart';
+import '../../domain/services/unit_conversion.dart';
 
 class AdjustmentDialog extends StatefulWidget {
   final List<InventoryItem> items;
@@ -69,9 +70,7 @@ class _AdjustmentDialogState extends State<AdjustmentDialog> {
     return value != null && value > 0 ? value : null;
   }
 
-  String _qty(double value) => value == value.roundToDouble()
-      ? value.toStringAsFixed(0)
-      : value.toStringAsFixed(2);
+  String _qty(double value) => UnitConversion.formatNumber(value);
 
   String _reasonLabel(String code) => _reasonLabels[code] ?? code;
 
@@ -230,7 +229,7 @@ class _AdjustmentDialogState extends State<AdjustmentDialog> {
                               decimal: true),
                           inputFormatters: [
                             FilteringTextInputFormatter.allow(
-                                RegExp(r'^\d*\.?\d*')),
+                                RegExp(r"^\d*\.?\d{0,2}$")),
                           ],
                           onChanged: (_) => setState(() {}),
                           validator: (value) {

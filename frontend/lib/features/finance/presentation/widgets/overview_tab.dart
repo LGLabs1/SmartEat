@@ -114,13 +114,6 @@ class FinanceOverviewTab extends StatelessWidget {
         start: monthStart,
         end: monthEnd,
         asOf: monthEnd);
-    final forecast = BusinessKpis.forecastKpi(
-        salesForecast: salesForecast,
-        anchorMonth: selection.anchorMonth,
-        menuProfitRowsData: menuRows
-            .map(
-                (r) => {'revenue': r.revenue, 'estimatedCogs': r.estimatedCogs})
-            .toList());
     final prevProfit = prevSales.revenue - prevOperating;
     final profitGrowth = prevProfit.abs() > 0.0001
         ? ((netProfit - prevProfit) / prevProfit.abs()) * 100
@@ -170,7 +163,7 @@ class FinanceOverviewTab extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-          FinanceKpiGrid(kpis: [
+          FinanceKpiGrid(columns: 3, kpis: [
             FinanceKpi(
                 title: 'Revenue',
                 value: fmt.money(monthSales.revenue),
@@ -178,18 +171,9 @@ class FinanceOverviewTab extends StatelessWidget {
                 color: AppTheme.sageAccent,
                 trendPercent: revenueGrowth,
                 subtitle:
-                    'Net sales from completed orders • ${selection.label()}',
+                    'Net sales from completed orders \u2022 ${selection.label()}',
                 description:
-                    'Net sales for the selected period from completed/paid orders. Separate from Gross Sales (before discounts).'),
-            FinanceKpi(
-                title: 'Gross Sales',
-                value: fmt.money(monthSales.grossSales),
-                icon: Icons.point_of_sale_outlined,
-                color: AppTheme.sageBlue,
-                subtitle:
-                    'Discounts ${fmt.money(monthSales.discounts)} (fallback if missing)',
-                description:
-                    'Sales before discounts. Discounts are read from order fields when available; if missing, they are inferred or treated as zero for backward compatibility.'),
+                    'Net sales for the selected period from completed/paid orders.'),
             FinanceKpi(
                 title: 'Net Profit',
                 value: fmt.money(netProfit),
@@ -197,7 +181,7 @@ class FinanceOverviewTab extends StatelessWidget {
                 color: netProfit >= 0 ? AppTheme.sageSuccess : scheme.error,
                 trendPercent: profitGrowth,
                 subtitle:
-                    'After ${cogs.isEstimated ? "estimated" : "actual"} COGS + operating expenses • ${selection.compactLabel()}',
+                    'After ${cogs.isEstimated ? "estimated" : "actual"} COGS + operating expenses \u2022 ${selection.compactLabel()}',
                 description:
                     'Net sales minus COGS and operating expenses. COGS uses Actual sale-consumption stock movements when available; otherwise falls back to Estimated COGS from recipe/menu costing and is labeled clearly.'),
             FinanceKpi(
@@ -234,86 +218,11 @@ class FinanceOverviewTab extends StatelessWidget {
                 icon: Icons.receipt_long_outlined,
                 color: AppTheme.warning,
                 subtitle:
-                    'Due wk/mo ${payableKpi.dueThisWeek}/${payableKpi.dueThisMonth} • Overdue ${fmt.money(payableKpi.overdue)}',
+                    'Due wk/mo ${payableKpi.dueThisWeek}/${payableKpi.dueThisMonth} \u2022 Overdue ${fmt.money(payableKpi.overdue)}',
                 onTap: onOpenPayables,
                 description:
                     'Outstanding payable balance, including overdue bills and counts due this week/month. Uses actual amounts when present and estimated values only as fallback.'),
-            FinanceKpi(
-                title: 'Forecast (30d)',
-                value: fmt.money(forecast.forecastRevenue),
-                icon: Icons.auto_graph_rounded,
-                color: const Color(0xFFA78BFA),
-                subtitle: 'Est. profit ${fmt.money(forecast.forecastProfit)}',
-                description:
-                    'Forecast revenue for the next 30 days. Ingredient cost and profit are estimates derived from menu-costing/COGS ratios and are labeled separately from actual results.'),
           ]),
-          const SizedBox(height: 16),
-          SectionCard(
-              title: 'P&L / COGS Snapshot',
-              icon: Icons.insights_outlined,
-              iconColor: AppTheme.sageAccent,
-              badge: '${cogs.sourceLabel} • ${selection.compactLabel()}',
-              child: Wrap(spacing: 10, runSpacing: 10, children: [
-                _Metric(
-                    label: 'Net Sales / Revenue',
-                    value: fmt.money(monthSales.revenue),
-                    color: AppTheme.sageAccent,
-                    description:
-                        'Net sales for the selected period from completed/paid orders (after discounts where available).'),
-                _Metric(
-                    label: 'Discounts',
-                    value: fmt.money(monthSales.discounts),
-                    color: AppTheme.warning,
-                    description:
-                        'Total discounts for the selected period. Uses order discount fields when available; otherwise infers/falls back safely.'),
-                _Metric(
-                    label: 'COGS',
-                    value: fmt.money(cogs.amount),
-                    color: scheme.error,
-                    description:
-                        'Cost of goods sold. Uses Actual sale-consumption stock movements when available; otherwise Estimated recipe/menu costing.'),
-                _Metric(
-                    label: 'Gross Profit',
-                    value: fmt.money(grossProfit),
-                    color:
-                        grossProfit >= 0 ? AppTheme.sageSuccess : scheme.error,
-                    description: 'Net sales minus COGS for the selected period.'),
-                _Metric(
-                    label: 'Operating Expenses',
-                    value: fmt.money(operating),
-                    color: AppTheme.warning,
-                    description:
-                        'Operating expenses for the selected period (excluding inventory purchases).'),
-                _Metric(
-                    label: 'Net Profit',
-                    value: fmt.money(netProfit),
-                    color: netProfit >= 0 ? AppTheme.sageSuccess : scheme.error,
-                    description: 'Gross profit minus operating expenses.'),
-                _Metric(
-                    label: 'AOV',
-                    value: fmt.money(monthSales.averageOrderValue),
-                    color: AppTheme.sageAccent,
-                    description:
-                        'Average Order Value: net sales divided by number of completed orders.'),
-                _Metric(
-                    label: 'Avg Item Selling Price',
-                    value: fmt.money(monthSales.averageSellingPricePerItem),
-                    color: AppTheme.sageBlue,
-                    description:
-                        'Average selling price per sold item unit, based on available order item data.'),
-                _Metric(
-                    label: 'Inventory Consumption',
-                    value: inventoryKpi.hasActualConsumption
-                        ? '${inventoryKpi.consumptionQty.toStringAsFixed(1)} units • ${fmt.money(inventoryKpi.consumptionCost)}'
-                        : 'No sale-consumption movements',
-                    color: const Color(0xFF2DD4BF)),
-                _Metric(
-                    label: 'Forecast Ingredient Cost',
-                    value: fmt.money(forecast.forecastIngredientCost),
-                    color: AppTheme.warning,
-                    description:
-                        'Estimated ingredient cost for the forecast period, derived from menu-costing/COGS ratios.'),
-              ])),
           const SizedBox(height: 16),
           SectionCard(
               title: 'Gross Margin (Recipe & Inventory Costing)',

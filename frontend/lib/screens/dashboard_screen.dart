@@ -16,11 +16,13 @@ import '../theme.dart';
 import '../features/finance/data/business_kpis.dart';
 import '../features/finance/data/finance_format.dart';
 import '../features/finance/data/finance_metrics.dart';
+import '../features/inventory/domain/services/unit_conversion.dart';
 import '../features/staff/data/staff_service.dart';
 import '../features/staff/presentation/screens/my_payroll_screen.dart';
 import '../utils/attendance_utils.dart';
 import '../utils/phone_utils.dart';
 import '../utils/staff_utils.dart';
+import '../utils/menu_search.dart';
 import '../widgets/app_brand.dart';
 import '../widgets/sage_header_button.dart';
 import '../widgets/smart_eat_header.dart';
@@ -141,8 +143,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   String _eateryId = '';
   String _displayName = '';
   String? _lastLoadedUid;
-  final ValueNotifier<String> _globalSearchQuery = ValueNotifier<String>('');
+  final ValueNotifier<String> _globalSearchQuery =
+      ValueNotifier<String>('');
+  final ValueNotifier<int> _tablesViewRequest = ValueNotifier<int>(0);
   final TextEditingController _globalSearchController = TextEditingController();
+  final FocusNode _globalSearchFocusNode = FocusNode();
+  List<Map<String, dynamic>> _menuSuggestionItems = const [];
   final NotificationTriggerManager _notificationTriggers =
       NotificationTriggerManager();
 
@@ -361,6 +367,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Future<void> _initializeDashboard() async {
+    final uid = context.read<AuthProvider>().user?.uid;
+    if (uid != null && uid.isNotEmpty) {
+      _lastLoadedUid = uid;
+    }
     await _loadRole();
     if (mounted && widget.initialTabIndex == null) {
       // Defer restoring the remembered tab until after the first frame so the
@@ -407,7 +417,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void dispose() {
     _notificationTriggers.dispose();
-    _globalSearchController.dispose();
+_globalSearchController.dispose();
+    _tablesViewRequest.dispose();
     _globalSearchQuery.dispose();
     _setupFirstNameController.dispose();
     _setupLastNameController.dispose();
@@ -783,29 +794,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } catch (e) {}
   }
 
-  Future<void> _showGlobalSearchResults(String query) async {
-    final results = await showDialog<List<_GlobalSearchResult>>(
-      context: context,
-      builder: (context) => _GlobalSearchDialog(query: query),
-    );
-
-    if (results != null && results.isNotEmpty) {
-      final result = results.first;
-      // Navigate based on result type
-      switch (result.type) {
-        case 'menu':
-          _goToTab(_isAdminRole ? _adminMenuTab : _staffMenuTab);
-          break;
-        case 'inventory':
-          if (_isAdminRole) {
-            _goToTab(_adminInventoryTab);
-          }
-          break;
-        case 'order':
-          _goToTab(_isAdminRole ? _adminOrdersTab : _staffOrdersTab);
-          break;
+  Future<List<String>> _menuSearchSuggestionNames(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    if (_menuSuggestionItems.isEmpty) {
+      try {
+        final menuRes = await ApiService.getMenuItems();
+        _menuSuggestionItems =
+            List<Map<String, dynamic>>.from(menuRes['data'] ?? const []);
+      } catch (_) {
+        return const [];
       }
     }
+    return menuSearchSuggestions(_menuSuggestionItems, q, limit: 6)
+        .map((item) => (item['name'] ?? '').toString().trim())
+        .where((name) => name.isNotEmpty)
+        .toList();
   }
 
   String _pageTitleForIndex(int index) {
@@ -1122,6 +1126,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_isRoleLoading) {
+      return Theme(
+        data: AppTheme.dashboardTheme,
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: AppTheme.sageNavy,
+          appBar: const SmartEatHeader(titleText: 'Smart Eat'),
+          body: const ColoredBox(
+            color: AppTheme.sageNavy,
+            child: SkeletonDashboard(),
+          ),
+        ),
+      );
+    }
+
     final adminTabs = <Widget>[
       _lazyTab(
           _adminHomeTab, (k) => DashboardHomeTab(key: k, onNavigate: _goToTab)),
@@ -1184,11 +1203,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ];
 
     final staffTabs = <Widget>[
-      _lazyTab(_staffPosTab, (k) => POSScreen(key: k, showAppBar: false)),
+      _lazyTab(_staffPosTab, (k) => POSScreen(
+            key: k,
+            globalSearchQuery: _globalSearchQuery,
+            showAppBar: false,
+            onOpenTables: () {
+              _tablesViewRequest.value++;
+              _goToTab(_staffOrdersTab);
+            },
+          )),
       _lazyTab(
           _staffOrdersTab,
           (k) => OrdersScreen(
                 key: k,
+                tablesViewRequest: _tablesViewRequest,
                 onBackHandlerChanged: (handler) =>
                     _registerBackHandler(_staffOrdersTab, handler),
               )),
@@ -1280,75 +1308,122 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   double maxWidth, {
                   required bool autofocus,
                 }) {
-                  void openResults(String rawValue) {
+                  void applySearch(String rawValue) {
                     final query = rawValue.trim();
-                    if (query.isEmpty) return;
+                    _globalSearchQuery.value = rawValue;
                     if (autofocus && Navigator.of(fieldContext).canPop()) {
                       Navigator.of(fieldContext).pop();
                     }
-                    _showGlobalSearchResults(query);
+                    if (query.isEmpty) return;
                   }
 
                   return ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: maxWidth),
                     child: SizedBox(
                       height: 40,
-                      child: TextField(
-                        autofocus: autofocus,
-                        controller: _globalSearchController,
-                        onChanged: (v) => _globalSearchQuery.value = v,
-                        onSubmitted: openResults,
-                        onTap: () => openResults(_globalSearchQuery.value),
-                        decoration: InputDecoration(
-                          hintText: searchHint,
-                          prefixIcon:
-                              const Icon(Icons.search, color: Colors.white),
-                          suffixIcon: ValueListenableBuilder<String>(
-                            valueListenable: _globalSearchQuery,
-                            builder: (context, value, _) {
-                              if (value.trim().isEmpty) return const SizedBox();
-                              return IconButton(
-                                tooltip: 'Clear',
-                                onPressed: () {
-                                  _globalSearchController.clear();
-                                  _globalSearchQuery.value = '';
-                                },
-                                icon: const Icon(Icons.close,
-                                    color: Colors.white),
-                              );
+                      child: RawAutocomplete<String>(
+                        textEditingController: _globalSearchController,
+                        focusNode: autofocus ? FocusNode() : _globalSearchFocusNode,
+                        optionsBuilder: (TextEditingValue value) async {
+                          return _menuSearchSuggestionNames(value.text);
+                        },
+                        onSelected: (value) {
+                          _globalSearchController.text = value;
+                          _globalSearchController.selection =
+                              TextSelection.collapsed(offset: value.length);
+                          applySearch(value);
+                        },
+                        fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) {
+                          return TextField(
+                            key: const Key('dashboard-global-search'),
+                            autofocus: autofocus,
+                            controller: controller,
+                            focusNode: focusNode,
+                            onChanged: (v) => _globalSearchQuery.value = v,
+                            onSubmitted: (v) {
+                              applySearch(v);
+                              onFieldSubmitted();
                             },
-                          ),
-                          filled: true,
-                          fillColor: Colors.white.withValues(alpha: 0.1),
-                          hintStyle: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.62),
-                            fontWeight: FontWeight.w500,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.14),
+                            decoration: InputDecoration(
+                              hintText: searchHint,
+                              prefixIcon:
+                                  const Icon(Icons.search, color: Colors.white),
+                              suffixIcon: ValueListenableBuilder<String>(
+                                valueListenable: _globalSearchQuery,
+                                builder: (context, value, _) {
+                                  if (value.trim().isEmpty) return const SizedBox();
+                                  return IconButton(
+                                    tooltip: 'Clear',
+                                    onPressed: () {
+                                      _globalSearchController.clear();
+                                      _globalSearchQuery.value = '';
+                                    },
+                                    icon: const Icon(Icons.close,
+                                        color: Colors.white),
+                                  );
+                                },
+                              ),
+                              filled: true,
+                              fillColor: Colors.white.withValues(alpha: 0.1),
+                              hintStyle: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.62),
+                                fontWeight: FontWeight.w500,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(
+                                  color: AppTheme.sageCyan,
+                                  width: 1.4,
+                                ),
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
                             ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.14),
+                            style: const TextStyle(color: Colors.white),
+                          );
+                        },
+                        optionsViewBuilder: (context, onSelected, options) {
+                          final opts = options.toList();
+                          if (opts.isEmpty) return const SizedBox.shrink();
+                          return Align(
+                            alignment: Alignment.topLeft,
+                            child: Material(
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(12),
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(maxHeight: 260, maxWidth: maxWidth),
+                                child: ListView.builder(
+                                  padding: EdgeInsets.zero,
+                                  shrinkWrap: true,
+                                  itemCount: opts.length,
+                                  itemBuilder: (context, index) {
+                                    final name = opts[index];
+                                    return ListTile(
+                                      dense: true,
+                                      leading: const Icon(Icons.restaurant_menu, size: 18),
+                                      title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                      onTap: () => onSelected(name),
+                                    );
+                                  },
+                                ),
+                              ),
                             ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: const BorderSide(
-                              color: AppTheme.sageCyan,
-                              width: 1.4,
-                            ),
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                        ),
-                        style: const TextStyle(color: Colors.white),
+                          );
+                        },
                       ),
                     ),
                   );
@@ -1460,18 +1535,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   children: [
                     if (_sidebarVisible) _buildSidebar(),
                     Expanded(
-                      child: Stack(
-                        children: [
-                          bodyContent,
-                          if (_isRoleLoading)
-                            Positioned.fill(
-                              child: Container(
-                                color: AppTheme.sageNavy,
-                                child: const SkeletonDashboard(),
-                              ),
-                            ),
-                        ],
-                      ),
+                      child: bodyContent,
                     ),
                   ],
                 );
@@ -1481,13 +1545,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
               return Stack(
                 children: [
                   bodyContent,
-                  if (_isRoleLoading)
-                    Positioned.fill(
-                      child: Container(
-                        color: AppTheme.sageNavy,
-                        child: const SkeletonDashboard(),
-                      ),
-                    ),
                   if (_sidebarVisible)
                     GestureDetector(
                       onTap: () => setState(() => _sidebarVisible = false),
@@ -2222,7 +2279,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
               ? AppTheme.sageSuccess
               : Theme.of(context).colorScheme.error,
           subtitle:
-              'Uses ${cogs.sourceLabel}${cogs.isEstimated ? " ratio estimate" : ""}; discounts/order-level gross may be unavailable here',
+              'Uses ${cogs.sourceLabel}${cogs.isEstimated ? " ratio estimate" : ""}',
           description:
               'Month-to-date net profit estimate: net sales minus operating expenses and COGS. Uses Actual sale-consumption COGS when available; otherwise uses Estimated recipe/menu costing.'),
       KpiCard(
@@ -2545,7 +2602,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
                   value: peso.format(mtdNetSales),
                   color: AppTheme.sageSuccess,
                   description:
-                      'Month-to-date net sales from daily sales data. Order-level discounts/gross may be unavailable in this source.')),
+                      'Month-to-date net sales from daily sales data.')),
           SizedBox(
               width: 150,
               child: _MiniMetric(
@@ -2602,7 +2659,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
         Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-                '*Net sales from daily sales (discount/gross may be unavailable). COGS: ${cogs.sourceLabel}${cogs.isEstimated ? ' (estimated fallback)' : ''}; separate from menu-costing gross margin. Operating expenses heuristic.',
+                '*Net sales from daily sales. COGS: ${cogs.sourceLabel}${cogs.isEstimated ? ' (estimated fallback)' : ''}; separate from menu-costing gross margin. Operating expenses heuristic.',
                 style: TextStyle(
                     fontSize: 11,
                     color: Colors.white.withValues(alpha: 0.62)))),
@@ -3003,7 +3060,7 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
                   Text(
                     isOutOfStock
                         ? 'Out of stock'
-                        : 'Current: ${current.toStringAsFixed(1)}  •  Min: ${min.toStringAsFixed(1)}',
+                        : 'Current: ${UnitConversion.formatNumber(current)}  –  Min: ${UnitConversion.formatNumber(min)}',
                     style: TextStyle(
                       color: isOutOfStock
                           ? Theme.of(context).colorScheme.error
@@ -3119,12 +3176,14 @@ class _DashboardHomeTabState extends State<DashboardHomeTab> {
                 const SizedBox(height: 16),
                 _buildDetailRow('Category:', category),
                 _buildDetailRow(
-                    'Current Stock:', '${current.toStringAsFixed(1)} $unit'),
+                    'Current Stock:',
+                    '${UnitConversion.formatNumber(current)} $unit'),
                 _buildDetailRow(
-                    'Minimum Stock:', '${min.toStringAsFixed(1)} $unit'),
+                    'Minimum Stock:',
+                    '${UnitConversion.formatNumber(min)} $unit'),
                 if (!isOutOfStock)
                   _buildDetailRow('Shortage:',
-                      '${(min - current).toStringAsFixed(1)} $unit'),
+                      '${UnitConversion.formatNumber(min - current)} $unit'),
               ],
             ),
           ),
@@ -3810,293 +3869,6 @@ class _StaffMealDialogState extends State<StaffMealDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('Submit Order'),
-        ),
-      ],
-    );
-  }
-}
-
-// Global search result model
-class _GlobalSearchResult {
-  final String id;
-  final String name;
-  final String type;
-  final String? category;
-  final String? subtitle;
-  final Map<String, dynamic>? data;
-
-  _GlobalSearchResult({
-    required this.id,
-    required this.name,
-    required this.type,
-    this.category,
-    this.subtitle,
-    this.data,
-  });
-}
-
-// Global search dialog
-class _GlobalSearchDialog extends StatefulWidget {
-  final String query;
-
-  const _GlobalSearchDialog({Key? key, required this.query}) : super(key: key);
-
-  @override
-  State<_GlobalSearchDialog> createState() => _GlobalSearchDialogState();
-}
-
-class _GlobalSearchDialogState extends State<_GlobalSearchDialog> {
-  List<_GlobalSearchResult> _results = [];
-  bool _isLoading = true;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _performSearch();
-  }
-
-  Future<void> _performSearch() async {
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-
-    try {
-      final query = widget.query.toLowerCase();
-      final results = <_GlobalSearchResult>[];
-
-      // Search menu items
-      try {
-        final menuRes = await ApiService.getMenuItems();
-        final menuItems =
-            List<Map<String, dynamic>>.from(menuRes['data'] ?? []);
-        for (final item in menuItems) {
-          final name = (item['name'] ?? '').toString();
-          final category = (item['category'] ?? '').toString();
-          if (name.toLowerCase().contains(query)) {
-            results.add(_GlobalSearchResult(
-              id: (item['id'] ?? '').toString(),
-              name: name,
-              type: 'menu',
-              category: category,
-              subtitle: '₱${(item['price'] ?? 0)}',
-              data: item,
-            ));
-          }
-        }
-      } catch (_) {}
-
-      // Search inventory items
-      try {
-        final invRes = await ApiService.getInventoryItems();
-        final invItems = List<Map<String, dynamic>>.from(invRes['data'] ?? []);
-        for (final item in invItems) {
-          final name = (item['name'] ?? '').toString();
-          if (name.toLowerCase().contains(query)) {
-            results.add(_GlobalSearchResult(
-              id: (item['id'] ?? '').toString(),
-              name: name,
-              type: 'inventory',
-              subtitle: 'Stock: ${(item['currentStock'] ?? 0)}',
-              data: item,
-            ));
-          }
-        }
-      } catch (_) {}
-
-      // Search orders
-      try {
-        final ordersRes = await ApiService.getTodayOrders();
-        final orders = List<Map<String, dynamic>>.from(ordersRes['data'] ?? []);
-        for (final order in orders) {
-          final id = (order['id'] ?? '').toString();
-          final items = order['items'] as List<dynamic>? ?? [];
-          final hasMatch = items.any((it) {
-            final itemName = (it is Map ? (it['name'] ?? '').toString() : '');
-            return itemName.toLowerCase().contains(query);
-          });
-          if (hasMatch || id.toLowerCase().contains(query)) {
-            results.add(_GlobalSearchResult(
-              id: id,
-              name: 'Order #${id.substring(0, id.length > 6 ? 6 : id.length)}',
-              type: 'order',
-              subtitle:
-                  '₱${(order['totalAmount'] ?? 0)} • ${(order['status'] ?? 'unknown')}',
-              data: order,
-            ));
-          }
-        }
-      } catch (_) {}
-
-      setState(() {
-        _results = results;
-        _isLoading = false;
-      });
-    } catch (e) {
-      setState(() {
-        _error = e.toString();
-        _isLoading = false;
-      });
-    }
-  }
-
-  Widget _getTypeIcon(String type) {
-    switch (type) {
-      case 'menu':
-        return const Icon(Icons.restaurant_menu,
-            color: AppTheme.sageCyan, size: 20);
-      case 'inventory':
-        return const Icon(Icons.inventory_2,
-            color: AppTheme.sageBlue, size: 20);
-      case 'order':
-        return const Icon(Icons.receipt_long,
-            color: AppTheme.sageAccent, size: 20);
-      default:
-        return const Icon(Icons.search, size: 20);
-    }
-  }
-
-  String _getTypeLabel(String type) {
-    switch (type) {
-      case 'menu':
-        return 'Menu';
-      case 'inventory':
-        return 'Inventory';
-      case 'order':
-        return 'Order';
-      default:
-        return type;
-    }
-  }
-
-  Color _getTypeColor(String type) {
-    switch (type) {
-      case 'menu':
-        return AppTheme.sageCyan;
-      case 'inventory':
-        return AppTheme.sageBlue;
-      case 'order':
-        return AppTheme.sageAccent;
-      default:
-        return Colors.white.withValues(alpha: 0.62);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Row(
-        children: [
-          const Icon(Icons.search),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Search: "${widget.query}"',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
-      content: SizedBox(
-        width: 500,
-        height: 400,
-        child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.error_outline,
-                            color: Theme.of(context).colorScheme.error,
-                            size: 48),
-                        const SizedBox(height: 12),
-                        Text('Error: $_error'),
-                        const SizedBox(height: 12),
-                        ElevatedButton(
-                          onPressed: _performSearch,
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  )
-                : _results.isEmpty
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.search_off,
-                                color: Colors.white.withValues(alpha: 0.62),
-                                size: 48),
-                            const SizedBox(height: 12),
-                            Text(
-                              'No results found for "${widget.query}"',
-                              style: TextStyle(
-                                  color: Colors.white.withValues(alpha: 0.62)),
-                            ),
-                          ],
-                        ),
-                      )
-                    : ListView.separated(
-                        itemCount: _results.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          final result = _results[index];
-                          return ListTile(
-                            leading: _getTypeIcon(result.type),
-                            title: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    result.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: _getTypeColor(result.type)
-                                        .withValues(alpha: 0.1),
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: _getTypeColor(result.type)
-                                          .withValues(alpha: 0.3),
-                                    ),
-                                  ),
-                                  child: Text(
-                                    _getTypeLabel(result.type),
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                      color: _getTypeColor(result.type),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            subtitle: result.subtitle != null
-                                ? Text(
-                                    result.subtitle!,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  )
-                                : null,
-                            onTap: () {
-                              Navigator.of(context).pop([result]);
-                            },
-                          );
-                        },
-                      ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
         ),
       ],
     );

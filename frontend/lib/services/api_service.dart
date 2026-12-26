@@ -306,9 +306,6 @@ class ApiService {
     required int availableServings,
     bool? isAvailable,
     String? description,
-    String? imageUrl,
-    double? imageAlignmentX,
-    double? imageAlignmentY,
   }) async {
     final item = await FirebaseService.createMenuItem({
       'name': name,
@@ -321,9 +318,6 @@ class ApiService {
       'price': price,
       'availableServings': availableServings,
       'description': description ?? '',
-      'imageUrl': imageUrl ?? '',
-      if (imageAlignmentX != null) 'imageAlignmentX': imageAlignmentX,
-      if (imageAlignmentY != null) 'imageAlignmentY': imageAlignmentY,
       'isAvailable': isAvailable ?? true,
     });
     return {'data': item};
@@ -340,9 +334,6 @@ class ApiService {
     int? availableServings,
     String? description,
     bool? isAvailable,
-    String? imageUrl,
-    double? imageAlignmentX,
-    double? imageAlignmentY,
   }) async {
     final Map<String, dynamic> updates = {};
     if (name != null) updates['name'] = name;
@@ -370,9 +361,6 @@ class ApiService {
     }
     if (description != null) updates['description'] = description;
     if (isAvailable != null) updates['isAvailable'] = isAvailable;
-    if (imageUrl != null) updates['imageUrl'] = imageUrl;
-    if (imageAlignmentX != null) updates['imageAlignmentX'] = imageAlignmentX;
-    if (imageAlignmentY != null) updates['imageAlignmentY'] = imageAlignmentY;
 
     final item = await FirebaseService.updateMenuItem(id, updates);
     return {'data': item};
@@ -393,7 +381,8 @@ class ApiService {
     double? amountReceived,
     double? change,
     String? referenceNumber,
-    String paymentStatus = 'paid',
+    String? paymentStatus,
+    int? tableNumber,
   }) async {
     // Calculate total amount
     double totalAmount = 0;
@@ -416,14 +405,18 @@ class ApiService {
       'totalAmount': totalAmount,
       'paymentMethod': paymentMethod,
       'notes': notes ?? '',
-      'status': completeNow ? 'completed' : 'pending',
+      'status': completeNow ? 'completed' : FirebaseService.activeOrderStatus,
       if (amountReceived != null) 'amountReceived': amountReceived,
       if (change != null) 'change': change,
       if (referenceNumber != null && referenceNumber.isNotEmpty)
         'referenceNumber': referenceNumber,
-      // A tab opened but not yet completed is unpaid by definition.
-      'paymentStatus': completeNow ? paymentStatus : 'pending',
-    }, orderId: orderId, status: completeNow ? 'completed' : 'pending');
+      'paymentStatus': completeNow
+          ? (paymentStatus ?? 'paid')
+          : (paymentStatus ?? 'pending'),
+      if (tableNumber != null) 'tableNumber': tableNumber,
+    },
+        orderId: orderId,
+        status: completeNow ? 'completed' : FirebaseService.activeOrderStatus);
     return {'data': order};
   }
 
@@ -453,6 +446,35 @@ class ApiService {
     return {'data': orders};
   }
 
+  static Stream<List<Map<String, dynamic>>> getPendingOrdersStream({
+    int limit = 20,
+  }) {
+    return FirebaseService.getPendingOrdersStream(limit: limit);
+  }
+
+  static Stream<List<Map<String, dynamic>>> getTableLocksStream() {
+    return FirebaseService.getTableLocksStream();
+  }
+
+  static Future<List<Map<String, dynamic>>> getOrdersByIds(
+      List<String> orderIds) async {
+    return FirebaseService.getOrdersByIds(orderIds);
+  }
+
+  static Future<void> clearTable(int tableNumber) async {
+    await FirebaseService.clearTable(tableNumber);
+  }
+
+  static Future<void> mergeTables({
+    required int anchorTable,
+    required List<int> memberTables,
+  }) async {
+    await FirebaseService.mergeTables(
+      anchorTable: anchorTable,
+      memberTables: memberTables,
+    );
+  }
+
   static Future<Map<String, dynamic>> addItemsToPendingOrder({
     required String orderId,
     required List<Map<String, dynamic>> items,
@@ -469,6 +491,32 @@ class ApiService {
   static Future<Map<String, dynamic>> getOrderById(String orderId) async {
     final order = await FirebaseService.getOrderById(orderId);
     return {'data': order};
+  }
+
+  static Future<Map<String, dynamic>> setOrderItemPrepared(
+    String orderId,
+    int itemIndex, {
+    required bool prepared,
+  }) async {
+    final res = await FirebaseService.setOrderItemPrepared(
+      orderId,
+      itemIndex,
+      prepared: prepared,
+    );
+    return {'data': res};
+  }
+
+  static Future<Map<String, dynamic>> setOrderItemsPrepared(
+    String orderId,
+    List<int> itemIndexes, {
+    required bool prepared,
+  }) async {
+    final res = await FirebaseService.setOrderItemsPrepared(
+      orderId,
+      itemIndexes,
+      prepared: prepared,
+    );
+    return {'data': res};
   }
 
   static Future<Map<String, dynamic>> completeOrder(
@@ -1548,6 +1596,7 @@ class ApiService {
     required String message,
     List<Map<String, dynamic>>? history,
     String? context,
+    void Function(Map<String, dynamic> health)? onHealth,
   }) async* {
     final results = await Future.wait<Object?>([
       _getAuthToken(),
@@ -1620,6 +1669,10 @@ class ApiService {
           event = decoded;
         } catch (_) {
           continue;
+        }
+        final health = event['health'];
+        if (health is Map<String, dynamic>) {
+          onHealth?.call(health);
         }
         switch (event['type']) {
           case 'token':

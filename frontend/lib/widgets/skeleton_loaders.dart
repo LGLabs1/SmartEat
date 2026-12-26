@@ -859,16 +859,19 @@ class SkeletonFinance extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final columns = width >= 1100 ? 4 : (width >= 300 ? 3 : 2);
 
-        final pnl = _skeletonPanel(
-          key: const Key('skeleton-finance-pnl'),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _skeletonPanelHeader(lineWidth: 150),
-              const SizedBox(height: 14),
-              _skeletonMetricTiles(9, width: width < 600 ? 138 : 180),
+        final period = _skeletonPanel(
+          key: const Key('skeleton-finance-period'),
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: const [
+              SkeletonLine(width: 28, height: 14),
+              SizedBox(width: 10),
+              SkeletonLine(width: 96, height: 14),
+              SizedBox(width: 10),
+              SkeletonLine(width: 28, height: 14),
             ],
           ),
         );
@@ -932,14 +935,12 @@ class SkeletonFinance extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              _skeletonKpiGrid(
-                key: const Key('skeleton-finance-kpis'),
-                count: 8,
-                crossAxisCount: columns,
-                childAspectRatio: columns == 4 ? 2.1 : 1.7,
-              ),
+              Align(alignment: Alignment.centerRight, child: period),
               const SizedBox(height: 16),
-              pnl,
+              _skeletonFinanceKpiGrid(
+                key: const Key('skeleton-finance-kpis'),
+                width: width - 32,
+              ),
               const SizedBox(height: 16),
               margin,
               const SizedBox(height: 16),
@@ -958,6 +959,70 @@ class SkeletonFinance extends StatelessWidget {
       },
     );
   }
+}
+
+Widget _skeletonFinanceKpiGrid({Key? key, required double width}) {
+  const columns = 3;
+  const gap = 12.0;
+  final tileWidth = (width - gap * (columns - 1)) / columns;
+  return Wrap(
+    key: key,
+    spacing: gap,
+    runSpacing: gap,
+    children: [
+      for (var i = 0; i < 6; i++)
+        _skeletonFinanceKpiTile(tileWidth: tileWidth),
+    ],
+  );
+}
+
+Widget _skeletonFinanceKpiTile({required double tileWidth}) {
+  final micro = tileWidth < 118;
+  final compact = tileWidth < 170;
+  return SkeletonBlock(
+    width: tileWidth.isFinite ? tileWidth : double.infinity,
+    height: micro ? 48 : (compact ? 54 : 64),
+    borderRadius: 14,
+    padding: EdgeInsets.symmetric(
+      horizontal: micro ? 7 : (compact ? 9 : 12),
+      vertical: micro ? 7 : (compact ? 8 : 9),
+    ),
+    child: Row(
+      children: [
+        if (!micro) ...[
+          SkeletonCircle(diameter: compact ? 22 : 32),
+          SizedBox(width: compact ? 6 : 10),
+        ],
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: compact ? 70 : 96),
+                child: SkeletonLine(
+                  width: double.infinity,
+                  height: micro ? 13 : 15,
+                ),
+              ),
+              SizedBox(height: 3),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: compact ? 84 : 120),
+                child: const SkeletonLine(width: double.infinity, height: 9),
+              ),
+              if (!compact) ...[
+                const SizedBox(height: 3),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 130),
+                  child: const SkeletonLine(width: double.infinity, height: 8),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// POS grid skeleton. Body content only; the POS screen renders the category

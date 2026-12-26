@@ -556,12 +556,13 @@ async function syncSystemNotifications({ eateryId }) {
 
   const pendingOrders = snapshotDocs(ordersSnap).filter((doc) => {
     const data = doc.data() || {};
-    return cleanText(data.status, 40).toLowerCase() === 'pending';
+    return ['preparing', 'pending', 'cooking']
+      .includes(cleanText(data.status, 40).toLowerCase());
   });
   if (pendingOrders.length) {
     specs.push(specFor({
       type: 'order',
-      title: 'Pending orders',
+      title: 'Preparing orders',
       body: `${pendingOrders.length} order${pendingOrders.length === 1 ? '' : 's'} still waiting to be completed.`,
       dedupeKey: `pending_orders_${today}`,
       audience: 'admin',

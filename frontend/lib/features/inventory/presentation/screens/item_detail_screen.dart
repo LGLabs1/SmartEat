@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../../data/models/stock_adjustment.dart';
 import '../../data/models/stock_movement.dart';
 import '../../../../../models/inventory_item.dart';
+import '../../domain/services/unit_conversion.dart';
 import '../../../../../services/api_service.dart';
 import '../../../../../theme.dart';
 import '../../../../../widgets/dashboard/empty_state.dart';
@@ -450,7 +451,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                               child: KpiCard(
                                 title: 'Current Stock',
                                 value:
-                                    '${item.currentStock.toStringAsFixed(2)} ${item.effectiveBaseUnit}',
+                                    '${UnitConversion.formatNumber(item.currentStock)} ${item.effectiveBaseUnit}',
                                 color: isOutOfStock
                                     ? theme.colorScheme.error
                                     : isLowStock
@@ -466,7 +467,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                               child: KpiCard(
                                 title: 'Min / Reorder / Max',
                                 value:
-                                    '${item.minStock.toStringAsFixed(2)} / ${item.reorderPoint.toStringAsFixed(2)} / ${item.maxStock.toStringAsFixed(2)}',
+                                    '${UnitConversion.formatNumber(item.minStock)} / ${UnitConversion.formatNumber(item.reorderPoint)} / ${UnitConversion.formatNumber(item.maxStock)}',
                                 icon: Icons.trending_down_outlined,
                                 color: AppTheme.sageAccent,
                               ),
@@ -478,7 +479,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                               child: KpiCard(
                                 title: 'Safety / Lead Time',
                                 value:
-                                    '${item.safetyStock.toStringAsFixed(2)} / ${item.leadTimeDays}d',
+                                    '${UnitConversion.formatNumber(item.safetyStock)} / ${item.leadTimeDays}d',
                                 icon: Icons.security_outlined,
                                 color: Colors.deepPurpleAccent,
                               ),
@@ -743,7 +744,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                                             ),
                                           ),
                                           Text(
-                                            '${isIncrease ? '+' : ''}${movement.changeBase.toStringAsFixed(2)} ${item.effectiveBaseUnit}',
+                                            '${isIncrease ? '+' : ''}${UnitConversion.formatNumber(movement.changeBase)} ${item.effectiveBaseUnit}',
                                             style: theme.textTheme.bodySmall
                                                 ?.copyWith(
                                               fontWeight: FontWeight.w800,
@@ -810,7 +811,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                                       _UsageChip(
                                         label: 'Used qty',
                                         value:
-                                            '${((_ingredientUsage!['usedQty'] as num?)?.toDouble() ?? 0).toStringAsFixed(2)} ${_ingredientUsage!['unit'] ?? item.effectiveBaseUnit}',
+                                            '${UnitConversion.formatNumber(((_ingredientUsage!['usedQty'] as num?)?.toDouble() ?? 0))} ${_ingredientUsage!['unit'] ?? item.effectiveBaseUnit}',
                                       ),
                                       _UsageChip(
                                         label: 'Est. cost',
@@ -843,7 +844,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                                         children: [
                                           Expanded(child: Text(name)),
                                           Text(
-                                              '${q.toStringAsFixed(2)} ${_ingredientUsage!['unit'] ?? ''}',
+                                              '${UnitConversion.formatNumber(q)} ${_ingredientUsage!['unit'] ?? ''}',
                                               style: const TextStyle(
                                                   fontWeight: FontWeight.w600)),
                                         ],

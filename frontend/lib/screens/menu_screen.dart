@@ -17,8 +17,10 @@ import '../theme.dart';
 import '../widgets/admin/admin_bottom_tabs.dart';
 import '../widgets/dashboard/dashboard_back_handler.dart';
 import '../widgets/feature_tab_header.dart';
-import '../widgets/menu_image_picker.dart';
 import '../widgets/skeleton_loaders.dart';
+
+import '../utils/menu_initials.dart';
+import '../utils/menu_search.dart';
 
 import '../features/inventory/domain/services/menu_availability.dart';
 
@@ -519,7 +521,6 @@ class _MenuScreenState extends State<MenuScreen>
                 availableServings: stock,
                 isAvailable: stock > 0,
                 description: '',
-                imageUrl: '',
               );
             }());
           } else {
@@ -758,19 +759,12 @@ class _MenuScreenState extends State<MenuScreen>
             ? _selectedCategoryFilter
             : 'All';
 
-    final filteredItems = _menuItems.where((item) {
-      final name = (item['name'] ?? '').toString().toLowerCase();
-
+    final categoryFiltered = _menuItems.where((item) {
       final categoryList = _extractCategories(item);
-
-      final matchesQuery = _searchQuery.trim().isEmpty ||
-          name.contains(_searchQuery.trim().toLowerCase());
-
-      final matchesCategory = selectedCategoryFilter == 'All' ||
+      return selectedCategoryFilter == 'All' ||
           categoryList.contains(selectedCategoryFilter);
-
-      return matchesQuery && matchesCategory;
     }).toList();
+    final filteredItems = filterAndRankMenuItems(categoryFiltered, _searchQuery);
 
     final theme = Theme.of(context);
 
@@ -1238,30 +1232,6 @@ class _MenuGridCard extends StatelessWidget {
 
     final unavailabilityReason = menuUnavailabilityReason(item);
 
-    final imageUrl = (item['imageUrl'] ?? '').toString().trim();
-
-    final rawImageAlignmentX = item['imageAlignmentX'] is num
-        ? (item['imageAlignmentX'] as num).toDouble()
-        : double.tryParse((item['imageAlignmentX'] ?? '').toString()) ?? 0.0;
-    final imageAlignmentX = rawImageAlignmentX < -1.0
-        ? -1.0
-        : rawImageAlignmentX > 1.0
-            ? 1.0
-            : rawImageAlignmentX;
-    final rawImageAlignmentY = item['imageAlignmentY'] is num
-        ? (item['imageAlignmentY'] as num).toDouble()
-        : double.tryParse((item['imageAlignmentY'] ?? '').toString()) ?? 0.0;
-    final imageAlignmentY = rawImageAlignmentY < -1.0
-        ? -1.0
-        : rawImageAlignmentY > 1.0
-            ? 1.0
-            : rawImageAlignmentY;
-
-    final shouldShowImage = imageUrl.isNotEmpty &&
-        !imageUrl.toLowerCase().startsWith('https://share.google/') &&
-        !imageUrl.toLowerCase().startsWith('http://share.google/') &&
-        !imageUrl.toLowerCase().contains('drive.google.com');
-
     final category = (item['category'] ?? '').toString();
 
     final name = (item['name'] ?? '').toString();
@@ -1286,33 +1256,17 @@ class _MenuGridCard extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 Positioned.fill(
-                  child: !shouldShowImage
-                      ? Container(
-                          color: theme.colorScheme.surfaceVariant,
-                          alignment: Alignment.center,
-                          child: Icon(
-                            Icons.restaurant_menu,
-                            color: theme.colorScheme.onSurfaceVariant,
-                            size: 40,
-                          ),
-                        )
-                      : Image.network(
-                          imageUrl,
-                          fit: BoxFit.cover,
-                          alignment:
-                              Alignment(imageAlignmentX, imageAlignmentY),
-                          errorBuilder: (context, error, stackTrace) {
-                            return Container(
-                              color: theme.colorScheme.surfaceVariant,
-                              alignment: Alignment.center,
-                              child: Icon(
-                                Icons.image_not_supported_outlined,
-                                color: theme.colorScheme.onSurfaceVariant,
-                                size: 34,
-                              ),
-                            );
-                          },
-                        ),
+                  child: Container(
+                    color: theme.colorScheme.surfaceVariant,
+                    alignment: Alignment.center,
+                    child: Text(
+                      menuItemInitials(name),
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
                 ),
                 Positioned(
                   top: 6,
@@ -2263,12 +2217,6 @@ class _AddItemDialogState extends State<_AddItemDialog> {
 
   bool _manualIsAvailable = true;
 
-  final _imageUrlController = TextEditingController();
-
-  double _imageAlignmentX = 0.0;
-
-  double _imageAlignmentY = 0.0;
-
   List<Map<String, dynamic>> _recipes = [];
 
   bool _loadingRecipes = true;
@@ -2639,77 +2587,13 @@ class _AddItemDialogState extends State<_AddItemDialog> {
                                       const Icon(Icons.description_rounded)),
                               maxLines: 3),
                           const SizedBox(height: 20),
-                          _sectionTitle(context, Icons.image_outlined,
-                              'Image (optional)'),
-                          MenuImagePickerField(
-                            imageUrlController: _imageUrlController,
-                            onImageUploaded: (_) => setState(() {
-                              _imageAlignmentX = 0;
-                              _imageAlignmentY = 0;
-                            }),
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                              controller: _imageUrlController,
-                              decoration: _dec('Dish Image URL',
-                                      prefixIcon:
-                                          const Icon(Icons.link_rounded),
-                                      helper:
-                                          'Direct image URL (.jpg/.png/.webp)')
-                                  .copyWith(
-                                      suffixIcon: _imageUrlController.text
-                                              .trim()
-                                              .isEmpty
-                                          ? null
-                                          : IconButton(
-                                              icon: const Icon(Icons.clear),
-                                              onPressed: () => setState(() {
-                                                    _imageUrlController.clear();
-                                                    _imageAlignmentX = 0;
-                                                    _imageAlignmentY = 0;
-                                                  }))),
-                              keyboardType: TextInputType.url,
-                              onChanged: (_) => setState(() {})),
-                          const SizedBox(height: 12),
+                          _sectionTitle(context, Icons.preview_outlined,
+                              'Preview'),
                           _MenuItemPreviewCard(
                               name: _nameController.text.trim().isEmpty
                                   ? 'Sample Dish'
                                   : _nameController.text.trim(),
-                              price: _price.toDouble(),
-                              imageUrl: _imageUrlController.text.trim(),
-                              imageAlignmentX: _imageAlignmentX,
-                              imageAlignmentY: _imageAlignmentY),
-                          if (_imageUrlController.text.trim().isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            Text('Horizontal focus',
-                                style: theme.textTheme.bodySmall),
-                            Slider(
-                                value: _imageAlignmentX,
-                                min: -1,
-                                max: 1,
-                                divisions: 20,
-                                label: _imageAlignmentX == 0
-                                    ? 'Center'
-                                    : _imageAlignmentX < 0
-                                        ? 'Left'
-                                        : 'Right',
-                                onChanged: (v) =>
-                                    setState(() => _imageAlignmentX = v)),
-                            Text('Vertical focus',
-                                style: theme.textTheme.bodySmall),
-                            Slider(
-                                value: _imageAlignmentY,
-                                min: -1,
-                                max: 1,
-                                divisions: 20,
-                                label: _imageAlignmentY == 0
-                                    ? 'Center'
-                                    : _imageAlignmentY < 0
-                                        ? 'Top'
-                                        : 'Bottom',
-                                onChanged: (v) =>
-                                    setState(() => _imageAlignmentY = v)),
-                          ],
+                              price: _price.toDouble()),
                         ]);
                   }),
                 ),
@@ -2745,12 +2629,26 @@ class _AddItemDialogState extends State<_AddItemDialog> {
     setState(() => _isLoading = true);
 
     try {
-      final invId = _selectedInventoryItemId.trim();
-      final recipeId = _selectedRecipeId.trim();
+      var invId = _selectedInventoryItemId.trim();
+      var recipeId = _selectedRecipeId.trim();
 
       if (!_validateSourceSelection()) {
         if (mounted) setState(() => _isLoading = false);
         return;
+      }
+
+      // Batch-cooked recipes sell prepared stock: link menu to prepared output item.
+      if (recipeId.isNotEmpty) {
+        final selectedRecipe = _recipes.firstWhere(
+          (r) => (r['id'] ?? '').toString().trim() == recipeId,
+          orElse: () => const <String, dynamic>{},
+        );
+        final isBatch = selectedRecipe['isBatchCooked'] == true || (selectedRecipe['costingMode'] ?? '').toString() == 'byBatch';
+        final outputId = (selectedRecipe['outputInventoryItemId'] ?? '').toString().trim();
+        if (isBatch && outputId.isNotEmpty) {
+          invId = outputId;
+          recipeId = '';
+        }
       }
 
       final inventoryById = <String, Map<String, dynamic>>{
@@ -2776,8 +2674,6 @@ class _AddItemDialogState extends State<_AddItemDialog> {
 
       final category = cats.isEmpty ? '' : cats.first;
 
-      final imageUrl = _imageUrlController.text.trim();
-
       final result = await ApiService.createMenuItem(
         name: name,
         category: category,
@@ -2788,9 +2684,6 @@ class _AddItemDialogState extends State<_AddItemDialog> {
         availableServings: availability.availableServings ?? 0,
         isAvailable: _manualIsAvailable && !availability.blocksOrder,
         description: _descriptionController.text,
-        imageUrl: imageUrl.isEmpty ? null : imageUrl,
-        imageAlignmentX: imageUrl.isEmpty ? null : _imageAlignmentX,
-        imageAlignmentY: imageUrl.isEmpty ? null : _imageAlignmentY,
       );
 
       if (mounted) {
@@ -2815,8 +2708,6 @@ class _AddItemDialogState extends State<_AddItemDialog> {
     _nameController.dispose();
 
     _descriptionController.dispose();
-
-    _imageUrlController.dispose();
 
     super.dispose();
   }
@@ -2858,15 +2749,9 @@ class _EditItemDialogState extends State<_EditItemDialog> {
 
   late final TextEditingController _descriptionController;
 
-  late final TextEditingController _imageUrlController;
-
   bool _isLoading = false;
 
   final Set<String> _selectedCategories = <String>{};
-
-  double _imageAlignmentX = 0.0;
-
-  double _imageAlignmentY = 0.0;
 
   String _selectedInventoryItemId = '';
 
@@ -2891,25 +2776,6 @@ class _EditItemDialogState extends State<_EditItemDialog> {
 
     _descriptionController = TextEditingController(
         text: (widget.item['description'] ?? '').toString());
-
-    _imageUrlController = TextEditingController(
-        text: (widget.item['imageUrl'] ?? '').toString().trim());
-
-    _imageUrlController.addListener(() => setState(() {}));
-
-    final rawImageAlignmentX = widget.item['imageAlignmentX'] is num
-        ? (widget.item['imageAlignmentX'] as num).toDouble()
-        : double.tryParse((widget.item['imageAlignmentX'] ?? '').toString()) ??
-            0.0;
-
-    _imageAlignmentX = rawImageAlignmentX.clamp(-1.0, 1.0);
-
-    final rawImageAlignmentY = widget.item['imageAlignmentY'] is num
-        ? (widget.item['imageAlignmentY'] as num).toDouble()
-        : double.tryParse((widget.item['imageAlignmentY'] ?? '').toString()) ??
-            0.0;
-
-    _imageAlignmentY = rawImageAlignmentY.clamp(-1.0, 1.0);
 
     final priceRaw = widget.item['price'];
 
@@ -3302,67 +3168,13 @@ class _EditItemDialogState extends State<_EditItemDialog> {
                                       const Icon(Icons.description_rounded)),
                               maxLines: 3),
                           const SizedBox(height: 20),
-                          _sectionTitle(context, Icons.image_outlined,
-                              'Image (optional)'),
-                          MenuImagePickerField(
-                            imageUrlController: _imageUrlController,
-                            menuItemId:
-                                (widget.item['id'] ?? '').toString().trim(),
-                            onImageUploaded: (_) => setState(() {
-                              _imageAlignmentX = 0;
-                              _imageAlignmentY = 0;
-                            }),
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                              controller: _imageUrlController,
-                              decoration: _dec('Dish Image URL',
-                                      prefixIcon:
-                                          const Icon(Icons.link_rounded))
-                                  .copyWith(
-                                      suffixIcon: _imageUrlController.text
-                                              .trim()
-                                              .isEmpty
-                                          ? null
-                                          : IconButton(
-                                              icon: const Icon(Icons.clear),
-                                              onPressed: () => setState(() {
-                                                    _imageUrlController.clear();
-                                                    _imageAlignmentX = 0;
-                                                    _imageAlignmentY = 0;
-                                                  }))),
-                              keyboardType: TextInputType.url,
-                              onChanged: (_) => setState(() {})),
-                          const SizedBox(height: 12),
+                          _sectionTitle(context, Icons.preview_outlined,
+                              'Preview'),
                           _MenuItemPreviewCard(
                               name: _nameController.text.trim().isEmpty
                                   ? 'Sample Dish'
                                   : _nameController.text.trim(),
-                              price: _price.toDouble(),
-                              imageUrl: _imageUrlController.text.trim(),
-                              imageAlignmentX: _imageAlignmentX,
-                              imageAlignmentY: _imageAlignmentY),
-                          if (_imageUrlController.text.trim().isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            Text('Horizontal focus',
-                                style: theme.textTheme.bodySmall),
-                            Slider(
-                                value: _imageAlignmentX,
-                                min: -1,
-                                max: 1,
-                                divisions: 20,
-                                onChanged: (v) =>
-                                    setState(() => _imageAlignmentX = v)),
-                            Text('Vertical focus',
-                                style: theme.textTheme.bodySmall),
-                            Slider(
-                                value: _imageAlignmentY,
-                                min: -1,
-                                max: 1,
-                                divisions: 20,
-                                onChanged: (v) =>
-                                    setState(() => _imageAlignmentY = v)),
-                          ],
+                              price: _price.toDouble()),
                         ]);
                   }),
                 ),
@@ -3399,12 +3211,25 @@ class _EditItemDialogState extends State<_EditItemDialog> {
     try {
       if (_price <= 0) throw Exception('Invalid price');
 
-      final invId = _selectedInventoryItemId.trim();
-      final recipeId = _selectedRecipeId.trim();
+      var invId = _selectedInventoryItemId.trim();
+      var recipeId = _selectedRecipeId.trim();
 
       if (!_validateSourceSelection()) {
         if (mounted) setState(() => _isLoading = false);
         return;
+      }
+
+      if (recipeId.isNotEmpty) {
+        final selectedRecipe = _recipes.firstWhere(
+          (r) => (r['id'] ?? '').toString().trim() == recipeId,
+          orElse: () => const <String, dynamic>{},
+        );
+        final isBatch = selectedRecipe['isBatchCooked'] == true || (selectedRecipe['costingMode'] ?? '').toString() == 'byBatch';
+        final outputId = (selectedRecipe['outputInventoryItemId'] ?? '').toString().trim();
+        if (isBatch && outputId.isNotEmpty) {
+          invId = outputId;
+          recipeId = '';
+        }
       }
 
       final inventoryById = <String, Map<String, dynamic>>{
@@ -3435,9 +3260,6 @@ class _EditItemDialogState extends State<_EditItemDialog> {
         availableServings: availability.availableServings ?? 0,
         isAvailable: _manualIsAvailable && !availability.blocksOrder,
         description: _descriptionController.text,
-        imageUrl: _imageUrlController.text.trim(),
-        imageAlignmentX: _imageAlignmentX,
-        imageAlignmentY: _imageAlignmentY,
       );
 
       if (mounted) {
@@ -3464,8 +3286,6 @@ class _EditItemDialogState extends State<_EditItemDialog> {
 
     _descriptionController.dispose();
 
-    _imageUrlController.dispose();
-
     super.dispose();
   }
 }
@@ -3475,20 +3295,11 @@ class _MenuItemPreviewCard extends StatelessWidget {
     Key? key,
     required this.name,
     required this.price,
-    required this.imageUrl,
-    required this.imageAlignmentX,
-    required this.imageAlignmentY,
   }) : super(key: key);
 
   final String name;
 
   final double price;
-
-  final String imageUrl;
-
-  final double imageAlignmentX;
-
-  final double imageAlignmentY;
 
   @override
   Widget build(BuildContext context) {
@@ -3509,34 +3320,17 @@ class _MenuItemPreviewCard extends StatelessWidget {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (imageUrl.isNotEmpty)
-                Image.network(
-                  imageUrl,
-                  fit: BoxFit.cover,
-                  alignment: Alignment(imageAlignmentX, imageAlignmentY),
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    color: Theme.of(context).colorScheme.surfaceVariant,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      'Unable to load image preview',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                Container(
-                  color: Theme.of(context).colorScheme.surfaceVariant,
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    size: 52,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+              Container(
+                color: theme.colorScheme.surfaceVariant,
+                alignment: Alignment.center,
+                child: Text(
+                  menuItemInitials(displayName),
+                  style: theme.textTheme.displaySmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
+              ),
               Container(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
@@ -3570,7 +3364,7 @@ class _MenuItemPreviewCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 12),
                     Text(
-                      'Γé▒${price.toStringAsFixed(2)}',
+                      '₱${price.toStringAsFixed(2)}',
                       style: theme.textTheme.bodyLarge?.copyWith(
                         color: theme.colorScheme.secondary,
                         fontWeight: FontWeight.w900,

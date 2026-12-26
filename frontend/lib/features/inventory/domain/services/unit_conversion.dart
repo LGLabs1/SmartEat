@@ -42,28 +42,18 @@ class UnitConversion {
     'liters': 'l',
     'litre': 'l',
     'litres': 'l',
-    'cl': 'cl',
-    'centiliter': 'cl',
-    'centiliters': 'cl',
-    'centilitre': 'cl',
-    'centilitres': 'cl',
-    'dl': 'dl',
-    'deciliter': 'dl',
-    'deciliters': 'dl',
-    'decilitre': 'dl',
-    'decilitres': 'dl',
     'pc': 'pcs',
     'pcs': 'pcs',
     'piece': 'pcs',
     'pieces': 'pcs',
+    'bottle': 'pcs',
+    'bottles': 'pcs',
+    'can': 'pcs',
+    'cans': 'pcs',
     'pack': 'pack',
     'packs': 'pack',
-    'bottle': 'bottle',
-    'bottles': 'bottle',
     'box': 'box',
     'boxes': 'box',
-    'can': 'can',
-    'cans': 'can',
     'dozen': 'dozen',
     'dozens': 'dozen',
   };
@@ -74,13 +64,9 @@ class UnitConversion {
     'mg': 'mass',
     'ml': 'volume',
     'l': 'volume',
-    'cl': 'volume',
-    'dl': 'volume',
     'pcs': 'count',
     'pack': 'count',
-    'bottle': 'count',
     'box': 'count',
-    'can': 'count',
     'dozen': 'count',
   };
 
@@ -89,14 +75,10 @@ class UnitConversion {
     'g': 1,
     'kg': 1000,
     'ml': 1,
-    'cl': 10,
-    'dl': 100,
     'l': 1000,
     'pcs': 1,
     'pack': 1,
-    'bottle': 1,
     'box': 1,
-    'can': 1,
     'dozen': 1,
   };
 
@@ -104,21 +86,24 @@ class UnitConversion {
   /// supported for legacy records through the conversion maps above.
   static const List<UnitDefinition> catalog = [
     UnitDefinition(
-        code: 'mg', label: 'mg', family: 'mass', factorToBase: 0.001),
-    UnitDefinition(code: 'g', label: 'g', family: 'mass', factorToBase: 1),
-    UnitDefinition(code: 'kg', label: 'kg', family: 'mass', factorToBase: 1000),
-    UnitDefinition(code: 'ml', label: 'ml', family: 'volume', factorToBase: 1),
-    UnitDefinition(code: 'cl', label: 'cl', family: 'volume', factorToBase: 10),
+        code: 'mg',
+        label: 'Milligrams(mg)',
+        family: 'mass',
+        factorToBase: 0.001),
     UnitDefinition(
-        code: 'dl', label: 'dl', family: 'volume', factorToBase: 100),
-    UnitDefinition(code: 'l', label: 'l', family: 'volume', factorToBase: 1000),
-    UnitDefinition(code: 'pcs', label: 'pcs', family: 'count', factorToBase: 1),
+        code: 'g', label: 'Grams(g)', family: 'mass', factorToBase: 1),
     UnitDefinition(
-        code: 'pack', label: 'pack', family: 'count', factorToBase: 1),
+        code: 'kg', label: 'Kilograms(kg)', family: 'mass', factorToBase: 1000),
     UnitDefinition(
-        code: 'bottle', label: 'bottle', family: 'count', factorToBase: 1),
-    UnitDefinition(code: 'box', label: 'box', family: 'count', factorToBase: 1),
-    UnitDefinition(code: 'can', label: 'can', family: 'count', factorToBase: 1),
+        code: 'ml', label: 'Milliliters(ml)', family: 'volume', factorToBase: 1),
+    UnitDefinition(
+        code: 'l', label: 'Liters(l)', family: 'volume', factorToBase: 1000),
+    UnitDefinition(
+        code: 'pcs', label: 'Pieces(pcs)', family: 'count', factorToBase: 1),
+    UnitDefinition(
+        code: 'pack', label: 'Packs(pack)', family: 'count', factorToBase: 1),
+    UnitDefinition(
+        code: 'box', label: 'Boxes(box)', family: 'count', factorToBase: 1),
   ];
 
   static List<String> get catalogCodes =>
@@ -189,7 +174,7 @@ class UnitConversion {
   static String formatNumber(double value) {
     if (!value.isFinite) return value.toString();
     if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-    final fixed = value.toStringAsFixed(4);
+    final fixed = value.toStringAsFixed(2);
     return fixed
         .replaceFirst(RegExp(r'0+$'), '')
         .replaceFirst(RegExp(r'\.$'), '');

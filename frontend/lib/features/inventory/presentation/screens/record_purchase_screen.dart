@@ -33,8 +33,7 @@ class _RecordLine {
             : _dateOnly(
                 DateTime.now().add(Duration(days: item.shelfLifeDays!)));
 
-  static String _formatNum(double v) =>
-      v % 1 == 0 ? v.toInt().toString() : v.toString();
+  static String _formatNum(double v) => v.toStringAsFixed(2);
 
   static DateTime _dateOnly(DateTime value) =>
       DateTime(value.year, value.month, value.day);
@@ -340,7 +339,7 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+                      FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
                     ],
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(
@@ -363,7 +362,7 @@ class _RecordPurchaseScreenState extends State<RecordPurchaseScreen> {
                     keyboardType:
                         const TextInputType.numberWithOptions(decimal: true),
                     inputFormatters: [
-                      FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
+                      FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$")),
                     ],
                     onChanged: (_) => setState(() {}),
                     decoration: InputDecoration(

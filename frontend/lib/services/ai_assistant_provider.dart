@@ -112,6 +112,69 @@ class AIAssistantProvider extends ChangeNotifier {
   bool _isGeneratingResponse = false;
   bool get isGeneratingResponse => _isGeneratingResponse;
 
+  Map<String, dynamic>? _sageHealth;
+  Map<String, dynamic> get sageHealth {
+    final local = _localSageHealth();
+    final remote = _sageHealth;
+    if (remote == null) return local;
+    final remoteBudget = remote['budget'] is Map<String, dynamic>
+        ? remote['budget'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final remoteUsed = (remoteBudget['tokensUsed'] as num?)?.toInt() ?? 0;
+    if (remoteUsed <= 0 && _sageTokensUsedToday > 0) {
+      return {
+        ...remote,
+        'status': local['status'],
+        'online': remote['online'] ?? local['online'],
+        'budget': local['budget'],
+      };
+    }
+    return remote;
+  }
+  bool _loadingSageHealth = false;
+  bool get loadingSageHealth => _loadingSageHealth;
+
+  static const int _sageDailyTokenBudget = 250000;
+  int _sageTokensUsedToday = 0;
+  int _sageRequestsToday = 0;
+  String _sageUsageDate = '';
+
+  void _ensureSageUsageDate() {
+    final now = DateTime.now();
+    final today = '${now.year}-${now.month}-${now.day}';
+    if (_sageUsageDate != today) {
+      _sageUsageDate = today;
+      _sageTokensUsedToday = 0;
+      _sageRequestsToday = 0;
+    }
+  }
+
+  void _recordLocalSageUsage({required String prompt, required String reply}) {
+    _ensureSageUsageDate();
+    _sageRequestsToday += 1;
+    final estimated = ((prompt.length + reply.length) / 4).ceil().clamp(1, 200000);
+    _sageTokensUsedToday += estimated;
+  }
+
+  Map<String, dynamic> _localSageHealth() {
+    _ensureSageUsageDate();
+    final used = _sageTokensUsedToday;
+    final remaining = (_sageDailyTokenBudget - used).clamp(0, _sageDailyTokenBudget);
+    final pctRemaining = (remaining / _sageDailyTokenBudget) * 100;
+    return {
+      'status': pctRemaining <= 10 ? 'critical' : (pctRemaining <= 30 ? 'warn' : 'good'),
+      'online': true,
+      'local': true,
+      'budget': {
+        'tokensUsed': used,
+        'tokenLimit': _sageDailyTokenBudget,
+        'tokensRemaining': remaining,
+        'tokenUsagePercent': (used / _sageDailyTokenBudget) * 100,
+        'requestsUsed': _sageRequestsToday,
+      },
+    };
+  }
+
   // ── Navigation stream ────────────────────────────────────────────────────
   final StreamController<String> _navigationController =
       StreamController<String>.broadcast();
@@ -226,6 +289,8 @@ class AIAssistantProvider extends ChangeNotifier {
     // than on every login, and refresh only while the panel is visible.
     if (_businessContext == null && !_loadingContext) {
       refreshData();
+    } else if (_sageHealth == null && !_loadingSageHealth) {
+      refreshSageHealth();
     }
   }
 
@@ -449,7 +514,37 @@ class AIAssistantProvider extends ChangeNotifier {
     await Future.wait([
       _buildBusinessContext(),
       _loadPageInsights(force: true),
+      refreshSageHealth(),
     ]);
+  }
+
+  Future<void> refreshSageHealth() async {
+    if (_disposed || _loadingSageHealth) return;
+    _loadingSageHealth = true;
+    notifyListeners();
+    try {
+      final status = await ApiService.getChatbotStatus();
+      final health = status['health'];
+      if (health is Map<String, dynamic>) {
+        _sageHealth = health;
+      } else {
+        _sageHealth = {
+          'status': status['online'] == true ? 'good' : 'offline',
+          'online': status['online'] == true,
+          'message': status['message'],
+        };
+      }
+    } catch (_) {
+      _sageHealth ??= {'status': 'offline', 'online': false};
+    }
+    _loadingSageHealth = false;
+    notifyListeners();
+  }
+
+  void updateSageHealth(Map<String, dynamic>? health) {
+    if (health == null) return;
+    _sageHealth = health;
+    notifyListeners();
   }
 
   Future<void> _buildBusinessContext() async {
@@ -915,6 +1010,7 @@ class AIAssistantProvider extends ChangeNotifier {
         message: text,
         history: trimmedHistory,
         context: contextString,
+        onHealth: updateSageHealth,
       ).timeout(
         _sageStreamTimeout,
         onTimeout: (sink) => sink.addError(TimeoutException(
@@ -937,6 +1033,11 @@ class AIAssistantProvider extends ChangeNotifier {
           'role': 'assistant',
           'content': 'I could not generate a response. Please try again.',
         };
+      }
+      final replyText = (_chatHistory[assistantIndex]['content'] as String? ?? '').trim();
+      if (replyText.isNotEmpty) {
+        _recordLocalSageUsage(prompt: text, reply: replyText);
+        notifyListeners();
       }
     } catch (e) {
       debugPrint('AIAssistantProvider.sendMessage error: $e');

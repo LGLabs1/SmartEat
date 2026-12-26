@@ -829,7 +829,7 @@ class _LandingScreenState extends State<LandingScreen>
         color: AppTheme.sageCyan,
         title: 'Point of sale',
         body:
-            'Build quick orders, apply discounts, and send tickets to the kitchen without leaving the counter.',
+            'Build quick orders, and send tickets to the kitchen without leaving the counter.',
       ),
       _Feature(
         key: const Key('landing-feature-inventory'),

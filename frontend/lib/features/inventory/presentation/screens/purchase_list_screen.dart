@@ -14,6 +14,7 @@ import '../../../../../widgets/smart_eat_header.dart';
 import '../../data/models/purchase_list_item.dart';
 import '../../data/models/purchase_receipt.dart';
 import '../../data/services/purchase_list_pdf_service.dart';
+import '../../domain/services/unit_conversion.dart';
 import '../../presentation/providers/purchase_list_notifier.dart';
 import 'record_purchase_screen.dart';
 
@@ -40,7 +41,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
   }
 
   Future<void> _editQtyDialog(PurchaseListItem entry) async {
-    final controller = TextEditingController(text: entry.qty.toString());
+    final controller = TextEditingController(text: _qty(entry.qty));
     final result = await showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -50,7 +51,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
           autofocus: true,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*'))
+            FilteringTextInputFormatter.allow(RegExp(r"^\d*\.?\d{0,2}$"))
           ],
           decoration: InputDecoration(
             labelText: 'Quantity (${entry.effectivePurchaseUnit})',
@@ -135,8 +136,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
     );
   }
 
-  String _qty(double value) =>
-      value % 1 == 0 ? value.toStringAsFixed(0) : value.toStringAsFixed(2);
+  String _qty(double value) => UnitConversion.formatNumber(value);
 
   Future<void> _record() async {
     final notifier = context.read<PurchaseListNotifier>();
@@ -550,7 +550,8 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
     // Categories available for filtering: "All" plus every category actually
     // present in the inventory (defaults first, then any custom ones).
     const defaultCats = [
-      'Vegetables',
+      'Vegetables & Fruits',
+      'Aromatics',
       'Meat',
       'Dairy',
       'Grains',
@@ -560,28 +561,52 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
       'Seasonings',
       'Noodles & Pasta',
       'Cooking Essentials',
-      'Fruits'
+      'Other',
     ];
-    final present = all
-        .map((e) => e.category.trim())
-        .where((c) => c.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
+    String normCat(String c) {
+      final v = c.trim().toLowerCase();
+      if (v == 'vegetables' || v == 'fruits' || v == 'produce' || v == 'vegetables & fruits') return 'vegetables & fruits';
+      if (v == 'aromatic' || v == 'aromatics') return 'aromatics';
+      return v;
+    }
+    String displayCat(String c) {
+      switch (normCat(c)) {
+        case 'vegetables & fruits':
+          return 'Vegetables & Fruits';
+        case 'aromatics':
+          return 'Aromatics';
+        case 'noodles & pasta':
+          return 'Noodles & Pasta';
+        case 'cooking essentials':
+          return 'Cooking Essentials';
+        default:
+          final t = c.trim();
+          if (t.isEmpty) return 'Other';
+          return t.split(' ').where((p) => p.isNotEmpty).map((p) => '${p[0].toUpperCase()}${p.substring(1)}').join(' ');
+      }
+    }
+    final present = <String>{};
+    for (final e in all) {
+      final c = e.category.trim();
+      if (c.isNotEmpty) present.add(normCat(c));
+    }
     final categories = <String>[
       'All',
-      ...defaultCats.where(present.contains),
-      ...present.where((c) => !defaultCats.contains(c)),
+      ...defaultCats.where((c) => present.contains(normCat(c))),
+      ...present
+          .where((c) => !defaultCats.any((d) => normCat(d) == c))
+          .map(displayCat),
     ];
     // Keep the selection valid if the current category disappears.
     final selectedCat =
         categories.contains(_allItemsCategory) ? _allItemsCategory : 'All';
 
     final filtered = all.where((e) {
-      final matchesCategory = selectedCat == 'All' || e.category == selectedCat;
+      final matchesCategory = selectedCat == 'All' || normCat(e.category) == normCat(selectedCat);
       final matchesQuery = query.isEmpty ||
           e.name.toLowerCase().contains(query) ||
-          e.category.toLowerCase().contains(query);
+          e.category.toLowerCase().contains(query) ||
+          displayCat(e.category).toLowerCase().contains(query);
       return matchesCategory && matchesQuery;
     }).toList();
 
@@ -729,7 +754,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
                       ),
                     ),
                     Text(
-                      '${item.currentStock.toStringAsFixed(1)} / ${item.maxStock.toStringAsFixed(1)} ${item.unit}',
+                      '${UnitConversion.formatNumber(item.currentStock)} / ${UnitConversion.formatNumber(item.maxStock)} ${item.unit}',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: accent.withValues(alpha: 0.9),
                       ),

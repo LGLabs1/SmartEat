@@ -143,6 +143,14 @@ service cloud.firestore {
         && (!('change' in data) || isValidAmount(data.change));
     }
 
+    function hasValidOrderTable(data) {
+      return !('tableNumber' in data)
+        || data.tableNumber == null
+        || (data.tableNumber is int
+          && data.tableNumber >= 1
+          && data.tableNumber <= 200);
+    }
+
     function hasValidMenuValues(data) {
       return (!('name' in data) || data.name is string)
         && (!('price' in data) || isValidAmount(data.price))
@@ -315,17 +323,23 @@ service cloud.firestore {
     function isOrderUpdateCommon(eateryId) {
       return isEateryImmutableUpdate(eateryId)
         && isCreatedByImmutableOnUpdate()
-        && hasValidOrderValues(request.resource.data);
+        && hasValidOrderValues(request.resource.data)
+        && request.resource.data.get('tableNumber', null) ==
+          resource.data.get('tableNumber', null);
     }
 
     // Staff/admin can complete orders
     function isOrderCompleteChange() {
-      return resource.data.status == 'pending'
+      return resource.data.status in ['preparing', 'pending', 'cooking']
         && request.resource.data.status == 'completed'
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'status',
           'completedAt',
           'updatedAt',
+          'items',
+          'inventoryDeducted',
+          'inventoryDeductions',
+          'inventoryPerServing',
           'paymentMethod',
           'amountReceived',
           'change',
@@ -343,7 +357,7 @@ service cloud.firestore {
     }
 
     function isPendingOrderAppendChange() {
-      return resource.data.status == 'pending'
+      return resource.data.status in ['preparing', 'pending', 'cooking']
         && request.resource.data.status == resource.data.status
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'items',
@@ -353,7 +367,7 @@ service cloud.firestore {
     }
 
     function isPendingOrderVoidOrPartialVoidChange() {
-      return resource.data.status == 'pending'
+      return resource.data.status in ['preparing', 'pending', 'cooking']
         && request.resource.data.diff(resource.data).changedKeys().hasOnly([
           'items',
           'totalAmount',
@@ -364,7 +378,16 @@ service cloud.firestore {
           'updatedAt'
         ])
         && request.resource.data.items is list
-        && (request.resource.data.status == 'pending' || request.resource.data.status == 'voided');
+        && (request.resource.data.status == resource.data.status || request.resource.data.status == 'voided');
+    }
+
+    function isOrderServedStatusUpdate() {
+      return resource.data.status in ['preparing', 'pending', 'cooking']
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.diff(resource.data).changedKeys().hasOnly([
+          'items',
+          'updatedAt'
+        ]);
     }
 
     // UPDATED: removed dependency on menu doc having eateryId field.
@@ -550,19 +573,17 @@ service cloud.firestore {
     match /eateries/{eateryId}/orders/{docId} {
       allow read: if canAccessEatery(eateryId);
 
-      // An order may be created as 'pending' (POS "Open Tab") or created
-      // straight into 'completed' (POS "Complete"). Both are single writes that
-      // deduct stock in the same transaction, so allowing either here keeps
-      // that guarantee — completing an order afterwards would deduct twice.
+      // Orders are created as preparing (active) and completed later from Orders.
       allow create: if isEateryScopedWrite(eateryId)
         && canAccessEatery(eateryId)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdByName is string
-        && request.resource.data.status in ['pending', 'completed']
-        && hasValidOrderValues(request.resource.data);
+        && request.resource.data.status in ['preparing', 'pending', 'cooking']
+        && hasValidOrderValues(request.resource.data)
+        && hasValidOrderTable(request.resource.data);
 
-      // Admins may edit any order. Staff may append, void/partial void, or
-      // complete pending orders. All paths keep identity and bounds intact.
+      // Admins may edit any order. Staff may append, update served status, void/partial void,
+      // or complete active orders. All paths keep identity and bounds intact.
       allow update: if isOrderUpdateCommon(eateryId)
         && (
           isEateryAdmin(eateryId)
@@ -570,6 +591,7 @@ service cloud.firestore {
             canAccessEatery(eateryId)
             && (
               isPendingOrderAppendChange()
+              || isOrderServedStatusUpdate()
               || isPendingOrderVoidOrPartialVoidChange()
               || isOrderCompleteChange()
             )
@@ -578,6 +600,67 @@ service cloud.firestore {
 
       allow delete: if isAdmin()
         && eateryId == userEateryId();
+    }
+
+        // Table session locks: occupied until explicitly cleared.
+    match /eateries/{eateryId}/table_locks/{lockId} {
+      function hasValidTableLockShape(data) {
+        let hasValidMerge =
+          (!('mergeRole' in data) || data.mergeRole in ['anchor', 'member'])
+          && (!('mergedIntoTable' in data) || (data.mergedIntoTable is int && data.mergedIntoTable >= 1 && data.mergedIntoTable <= 200))
+          && (!('mergedTableNumbers' in data) || (data.mergedTableNumbers is list && data.mergedTableNumbers.size() <= 20));
+        return data.eateryId == eateryId
+          && data.tableNumber is int
+          && data.tableNumber >= 1
+          && data.tableNumber <= 200
+          && lockId == string(data.tableNumber)
+          && data.activeOrderId is string
+          && data.activeOrderId.size() <= 128
+          && (!('activeOrderIds' in data) || (data.activeOrderIds is list && data.activeOrderIds.size() <= 100))
+          && (!('status' in data) || data.status in ['occupied', 'awaiting_clear', 'available', 'merged'])
+          && (!('currentOrderId' in data) || (data.currentOrderId is string && data.currentOrderId.size() <= 128))
+          && (!('orderIds' in data) || (data.orderIds is list && data.orderIds.size() <= 100))
+          && (!('occupiedBy' in data) || data.occupiedBy is string)
+          && (!('occupiedByName' in data) || data.occupiedByName is string)
+          && (!('updatedBy' in data) || data.updatedBy is string)
+          && (!('lastOrderStatus' in data) || data.lastOrderStatus is string)
+          && (!('lastOrderTotal' in data) || isValidAmount(data.lastOrderTotal))
+          && hasValidMerge
+          && data.keys().hasOnly([
+            'eateryId',
+            'tableNumber',
+            'activeOrderId',
+            'activeOrderIds',
+            'currentOrderId',
+            'orderIds',
+            'status',
+            'occupiedBy',
+            'occupiedByName',
+            'occupiedAt',
+            'lastOrderStatus',
+            'lastOrderTotal',
+            'updatedBy',
+            'updatedAt',
+            'mergeRole',
+            'mergedIntoTable',
+            'mergedTableNumbers'
+          ]);
+      }
+
+      allow read: if canAccessEatery(eateryId);
+
+      allow create: if canAccessEatery(eateryId)
+        && isEateryScopedWrite(eateryId)
+        && hasValidTableLockShape(request.resource.data);
+
+      allow update: if canAccessEatery(eateryId)
+        && isEateryScopedWrite(eateryId)
+        && resource.data.eateryId == eateryId
+        && request.resource.data.tableNumber == resource.data.tableNumber
+        && hasValidTableLockShape(request.resource.data);
+
+      allow delete: if canAccessEatery(eateryId)
+        && resource.data.eateryId == eateryId;
     }
 
     match /eateries/{eateryId}/inventory/{docId} {

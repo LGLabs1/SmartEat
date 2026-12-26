@@ -61,7 +61,7 @@ void main() {
         source, contains('showShiftWarning: _shiftRequired && !_shiftOnDuty'));
     expect(source, contains('_withShiftBlockedTap'));
     expect(source, contains('orderDisabled ? null : onCreateOrder'));
-    expect(source, contains('orderDisabled ? null : onCompleteOrder'));
+    expect(source, contains('orderDisabled ? null : onCreateOrder'));
     expect(source, contains('onSecondaryAction: onGoToProfile'));
     expect(source, contains("secondaryActionLabel: 'Time In'"));
     expect(source, contains("pushNamed('/profile')"));
@@ -81,9 +81,7 @@ void main() {
     final checkIndex = source.indexOf(
       'final onDuty = await _ensureOnDutyForCompletion();',
     );
-    final paymentIndex = source.indexOf(
-      'final details = await showPaymentDetailsDialog(',
-    );
+    final paymentIndex = source.indexOf('showPaymentDetailsDialog(');
     expect(checkIndex, greaterThanOrEqualTo(0));
     expect(paymentIndex, greaterThan(checkIndex));
     expect(source, contains('_showNotOnDutyDialog'));

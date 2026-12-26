@@ -10,10 +10,17 @@ import '../services/bluetooth_printer_service.dart';
 import '../services/pos_settings_service.dart';
 import '../services/printer_availability_service.dart';
 import '../services/receipt_printer_service.dart';
+import '../services/firebase_service.dart';
 import '../services/staff_shift_gate.dart';
+import '../utils/menu_initials.dart';
 import '../utils/printer_access.dart';
 import '../widgets/bluetooth_printer_sheet.dart';
-import '../widgets/payment_method_dialog.dart';
+import '../widgets/payment_method_dialog.dart'
+    show
+        GcashPaymentConfig,
+        OrderFinalizationResult,
+        OrderTableSelection,
+        showOrderFinalizationDialog;
 import '../widgets/pos/receipt_printer_hint.dart';
 import '../widgets/pos/receipt_printer_tile.dart';
 import '../widgets/inline_error_banner.dart';
@@ -22,6 +29,7 @@ import '../widgets/skeleton_loaders.dart';
 import '../widgets/smart_eat_header.dart';
 import '../utils/haptic_feedback.dart';
 import '../utils/error_messages.dart';
+import '../utils/menu_search.dart';
 import '../features/inventory/domain/services/menu_availability.dart';
 import '../theme.dart';
 
@@ -31,11 +39,15 @@ class POSScreen extends StatefulWidget {
     this.initialAddToExistingOrder = false,
     this.initialOrderId = '',
     this.showAppBar = true,
+    this.onOpenTables,
+    this.globalSearchQuery,
   }) : super(key: key);
 
   final bool initialAddToExistingOrder;
   final String initialOrderId;
   final bool showAppBar;
+  final VoidCallback? onOpenTables;
+  final ValueNotifier<String>? globalSearchQuery;
 
   @override
   State<POSScreen> createState() => _POSScreenState();
@@ -64,22 +76,43 @@ class _POSScreenState extends State<POSScreen> {
   String _addRequestId = '';
   String _newOrderTempId = '';
   List<Map<String, dynamic>> _pendingOrders = const [];
+  StreamSubscription<List<Map<String, dynamic>>>? _pendingOrdersSubscription;
   final Map<String, int> _baselineQtyByMenuId = {};
   bool _isPrefilling = false;
   String _selectedCategory = 'All';
   bool _showMenuList = false;
+  String? _lastLoadedDefaultPosView;
   List<String> _pinnedItemIds = [];
+  String _menuSearchQuery = '';
+  VoidCallback? _globalMenuSearchListener;
 
   bool _receiptPrintingEnabled = false;
   bool _autoPrintReceiptEnabled = true;
-  String _receiptFooter = PosSettings.defaultReceiptFooter;
+  bool _kitchenPrintingEnabled = false;
   bool _printReceipt = true;
   bool _receiptSettingsLoaded = false;
-  PrinterAvailabilityResult _printerAvailability =
-      const PrinterAvailabilityResult(
-    available: false,
-    message: 'Checking printer connection.',
-  );
+  bool _tableSelectionEnabled = false;
+  int _tableCount = 0;
+  bool _gcashEnabled = false;
+  String _gcashAccountName = '';
+  String _gcashAccountNumber = '';
+  String _gcashQrBase64 = '';
+  Set<int> _occupiedTables = <int>{};
+  Set<int> _tablesWithActiveOrders = <int>{};
+  Map<int, int> _mergedMemberToAnchor = const <int, int>{};
+  Map<int, List<int>> _mergedGroups = const <int, List<int>>{};
+  final Map<PrinterRole, PrinterAvailabilityResult> _printerAvailability = {
+    PrinterRole.counter: const PrinterAvailabilityResult(
+      available: false,
+      message: 'Checking printer connection.',
+      role: PrinterRole.counter,
+    ),
+    PrinterRole.kitchen: const PrinterAvailabilityResult(
+      available: false,
+      message: 'Checking kitchen printer connection.',
+      role: PrinterRole.kitchen,
+    ),
+  };
 
   /// Short-lived confirmation shown inside the cart panel after an order is
   /// created, instead of a full-screen snackbar. Auto-dismisses.
@@ -87,6 +120,7 @@ class _POSScreenState extends State<POSScreen> {
   Timer? _successDismissTimer;
 
   bool _showPrinterUnavailableHint = false;
+  PrinterRole _printerHintRole = PrinterRole.counter;
   Timer? _printerHintDismissTimer;
 
   Object? _inlineError;
@@ -232,10 +266,11 @@ class _POSScreenState extends State<POSScreen> {
                   baselineQtyByMenuId: _baselineQtyByMenuId,
                   showReceiptToggle: _showReceiptToggle,
                   showPrinterSetup: !_addToExistingOrder,
+                  showKitchenPrinterSetup:
+                      !_addToExistingOrder && _kitchenPrintingEnabled,
                   showPrinterUnavailableHint: _showPrinterUnavailableHint,
-                  printerAvailable: _printerAvailability.available,
-                  printerName: _printerAvailability.printerName,
-                  printerMessage: _printerAvailability.message,
+                  printerHintRole: _printerHintRole,
+                  printerAvailability: _printerAvailability,
                   onSetupPrinter: _openPrinterSetup,
                   printReceipt: _printReceipt,
                   onPrintReceiptChanged: _setPrintReceipt,
@@ -243,7 +278,6 @@ class _POSScreenState extends State<POSScreen> {
                       _updateQuantity(index, qty),
                   onRemove: (index) => _removeFromCart(index),
                   onCreateOrder: () => _createOrder(),
-                  onCompleteOrder: _completeWithPayment,
                   onClearCart: _clearCart,
                   actionLabel:
                       _addToExistingOrder ? 'Add Items' : 'Create Order',
@@ -259,13 +293,8 @@ class _POSScreenState extends State<POSScreen> {
   bool get _showReceiptToggle =>
       !_addToExistingOrder && _receiptPrintingEnabled;
 
-  bool get _shouldPrintReceipt =>
-      _receiptPrintingEnabled &&
-      _printReceipt &&
-      _printerAvailability.available;
-
   void _setPrintReceipt(bool value) {
-    if (!_printerAvailability.available) {
+    if (!(_printerAvailability[PrinterRole.counter]?.available ?? false)) {
       if (value) _flashPrinterUnavailableHint();
       return;
     }
@@ -275,11 +304,14 @@ class _POSScreenState extends State<POSScreen> {
     });
   }
 
-  void _flashPrinterUnavailableHint() {
+  void _flashPrinterUnavailableHint({
+    PrinterRole role = PrinterRole.counter,
+  }) {
     _printerHintDismissTimer?.cancel();
     if (!mounted) return;
     setState(() {
       _showPrinterUnavailableHint = true;
+      _printerHintRole = role;
       _cartSheetTick.value++;
     });
     _printerHintDismissTimer = Timer(const Duration(seconds: 2), () {
@@ -303,28 +335,70 @@ class _POSScreenState extends State<POSScreen> {
       );
   }
 
-  Future<void> _openPrinterSetup() async {
+  void _showKitchenPrintingDisabledNotice() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(kitchenPrintingDisabledMessage),
+          duration: Duration(seconds: 4),
+        ),
+      );
+  }
+
+  Future<void> _autoPrintKitchenTicket({
+    required Map<String, dynamic> order,
+    required List<Map<String, dynamic>> items,
+    int? tableNumber,
+  }) async {
+    final result = await ReceiptPrinterService.autoPrintKitchenTicketIfEnabled(
+      order: order,
+      items: items,
+      tableNumber: tableNumber,
+      isAdmin: _isAdmin,
+    );
+    if (result == null || result.printed || !mounted) return;
+    _flashPrinterUnavailableHint(role: PrinterRole.kitchen);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+            'Kitchen ticket did not print: ${result.error ?? 'Kitchen printer unavailable.'}'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  Future<void> _openPrinterSetup(PrinterRole role) async {
     if (!_isAdmin) {
-      var receiptPrintingEnabled = false;
+      var enabled = false;
       try {
         final settings = await PosSettingsService.load();
-        receiptPrintingEnabled = settings.receiptPrintingEnabled;
+        enabled = role == PrinterRole.kitchen
+            ? settings.kitchenPrintingEnabled
+            : settings.receiptPrintingEnabled;
       } catch (_) {}
-      if (!canConnectPrinter(
-        isAdmin: false,
-        receiptPrintingEnabled: receiptPrintingEnabled,
-      )) {
-        _showReceiptPrintingDisabledNotice();
+      if (!canManagePrinter(isAdmin: false, enabled: enabled)) {
+        if (role == PrinterRole.kitchen) {
+          _showKitchenPrintingDisabledNotice();
+        } else {
+          _showReceiptPrintingDisabledNotice();
+        }
         return;
       }
     }
     if (!mounted) return;
 
-    final savedPrinter = await BluetoothPrinterService.loadSavedPrinter();
+    final otherRole = role == PrinterRole.counter
+        ? PrinterRole.kitchen
+        : PrinterRole.counter;
+    final saved = await BluetoothPrinterService.loadAllSavedPrinters();
     if (!mounted) return;
     final selected = await showBluetoothPrinterSheet(
       context,
-      savedPrinter: savedPrinter,
+      role: role,
+      savedPrinter: saved[role],
+      otherSavedPrinter: saved[otherRole],
     );
     if (selected == null || !mounted) return;
 
@@ -337,7 +411,8 @@ class _POSScreenState extends State<POSScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: Text('Connected to ${selected.displayName}'),
+          content: Text(
+              'Connected ${role.label.toLowerCase()} printer to ${selected.displayName}'),
           duration: const Duration(seconds: 4),
         ),
       );
@@ -346,37 +421,64 @@ class _POSScreenState extends State<POSScreen> {
   Future<void> _loadReceiptSettings() async {
     final results = await Future.wait<dynamic>([
       PosSettingsService.load().catchError((dynamic _) => const PosSettings()),
-      PrinterAvailabilityService.resolve(),
+      PrinterAvailabilityService.resolve(role: PrinterRole.counter),
+      PrinterAvailabilityService.resolve(role: PrinterRole.kitchen),
     ]);
     if (!mounted) return;
     final settings = results[0] as PosSettings?;
-    final printer = results[1] as PrinterAvailabilityResult;
+    final counterPrinter = results[1] as PrinterAvailabilityResult;
+    final kitchenPrinter = results[2] as PrinterAvailabilityResult;
     final wasEnabled = _receiptPrintingEnabled;
-    final wasAvailable = _printerAvailability.available;
+    final wasAvailable = _printerAvailability[PrinterRole.counter]?.available ?? false;
+    final nextTableSelectionEnabled = settings?.tableSelectionEnabled ?? false;
+    final nextTableCount = settings?.tableCount ?? 0;
+    final nextDefaultPosView = PosSettings.normalizeDefaultPosView(
+      settings?.defaultPosView,
+    );
+    final applyDefaultPosView = !_receiptSettingsLoaded ||
+        _lastLoadedDefaultPosView != nextDefaultPosView;
     setState(() {
+      if (applyDefaultPosView) {
+        _showMenuList = nextDefaultPosView == PosSettings.defaultListView;
+        _lastLoadedDefaultPosView = nextDefaultPosView;
+      }
       if (settings != null) {
         _receiptPrintingEnabled = settings.receiptPrintingEnabled;
         _autoPrintReceiptEnabled = settings.autoPrintReceiptEnabled;
-        _receiptFooter = settings.receiptFooter;
+        _kitchenPrintingEnabled = settings.kitchenPrintingEnabled;
+        _gcashEnabled = settings.gcashEnabled;
+        _gcashAccountName = settings.gcashAccountName;
+        _gcashAccountNumber = settings.gcashAccountNumber;
+        _gcashQrBase64 = settings.gcashQrBase64;
       }
-      _printerAvailability = printer;
-      if (printer.available && _showPrinterUnavailableHint) {
+      _tableSelectionEnabled = nextTableSelectionEnabled;
+      _tableCount = nextTableCount;
+      if (!_tableSelectionEnabled) {
+        _occupiedTables = <int>{};
+        _tablesWithActiveOrders = <int>{};
+      }
+      _printerAvailability[PrinterRole.counter] = counterPrinter;
+      _printerAvailability[PrinterRole.kitchen] = kitchenPrinter;
+      if (counterPrinter.available && _showPrinterUnavailableHint) {
         _printerHintDismissTimer?.cancel();
         _showPrinterUnavailableHint = false;
       }
       if (settings != null &&
           (!_receiptSettingsLoaded ||
               (!wasEnabled && settings.receiptPrintingEnabled) ||
-              (!wasAvailable && printer.available))) {
+              (!wasAvailable && counterPrinter.available))) {
         _printReceipt =
             settings.receiptPrintingEnabled && settings.autoPrintReceiptEnabled;
       }
-      if (!printer.available) {
+      if (!counterPrinter.available) {
         _printReceipt = false;
       }
       _receiptSettingsLoaded = true;
       _cartSheetTick.value++;
     });
+    if (nextTableSelectionEnabled && _addToExistingOrder == false) {
+      await _refreshOccupiedTables();
+    }
   }
 
   late Stream<List<Map<String, dynamic>>> _menuStream;
@@ -392,10 +494,21 @@ class _POSScreenState extends State<POSScreen> {
     _inventoryFuture = ApiService.getInventoryItems();
     _addToExistingOrder = widget.initialAddToExistingOrder;
     _targetPendingOrderId = widget.initialOrderId.trim();
+    _menuSearchQuery = widget.globalSearchQuery?.value.trim() ?? '';
+    _globalMenuSearchListener = () {
+      final next = widget.globalSearchQuery?.value.trim() ?? '';
+      if (next == _menuSearchQuery) return;
+      if (!mounted) return;
+      setState(() {
+        _menuSearchQuery = next;
+      });
+    };
+    widget.globalSearchQuery?.addListener(_globalMenuSearchListener!);
     _loadRecipes();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadRole();
       _loadReceiptSettings();
+      _initPendingOrdersStream();
       context.read<AIAssistantProvider>().setActivePage('orders');
       if (_addToExistingOrder && _targetPendingOrderId.isNotEmpty) {
         _prefillPendingOrderIntoCart(_targetPendingOrderId);
@@ -415,6 +528,48 @@ class _POSScreenState extends State<POSScreen> {
         'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     final rnd = Random.secure();
     return List.generate(20, (_) => chars[rnd.nextInt(chars.length)]).join();
+  }
+
+  Future<void> _refreshOccupiedTables({bool silent = true}) async {
+    if (!_tableSelectionEnabled || _tableCount <= 0) {
+      if (!mounted) return;
+      setState(() {
+        _occupiedTables = <int>{};
+        _tablesWithActiveOrders = <int>{};
+        _mergedMemberToAnchor = const <int, int>{};
+        _mergedGroups = const <int, List<int>>{};
+      });
+      return;
+    }
+    try {
+      final locks = await FirebaseService.getTableLocksStream().first;
+      if (!mounted) return;
+      final mergedMemberToAnchor = <int, int>{};
+      final mergedGroups = <int, List<int>>{};
+      for (final lock in locks) {
+        final status = FirebaseService.tableSessionStatus(lock);
+        if (status != 'merged') continue;
+        final table = FirebaseService.normalizeOrderTableNumber(lock['tableNumber']);
+        final anchor = FirebaseService.mergedIntoTableNumber(lock) ?? table;
+        if (table == null || anchor == null || table == anchor) continue;
+        mergedMemberToAnchor[table] = anchor;
+        mergedGroups[anchor] = FirebaseService.mergedTableNumbersFromLock(lock);
+      }
+      setState(() {
+        _occupiedTables = FirebaseService.occupiedTableNumbersFromLocks(locks);
+        _tablesWithActiveOrders = {
+          for (final lock in locks)
+            if (FirebaseService.tableSessionStatus(lock) == 'occupied' &&
+                lock['tableNumber'] is int)
+              lock['tableNumber'] as int,
+        };
+        _mergedMemberToAnchor = mergedMemberToAnchor;
+        _mergedGroups = mergedGroups;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      if (!silent) _showInlineError(e);
+    }
   }
 
   Future<void> _prefillPendingOrderIntoCart(String orderId) async {
@@ -460,12 +615,12 @@ class _POSScreenState extends State<POSScreen> {
           orElse: () => const {},
         );
 
-        final name = (menu is Map && menu.isNotEmpty)
+        final name = menu.isNotEmpty
             ? (menu['name'] ?? '').toString()
             : (it['name'] ?? '').toString();
 
         nextCart.add({
-          ...(menu is Map && menu.isNotEmpty
+          ...(menu.isNotEmpty
               ? Map<String, dynamic>.from(menu)
               : {
                   'id': menuItemId,
@@ -525,6 +680,7 @@ class _POSScreenState extends State<POSScreen> {
       if (!mounted) return;
       final role = (profile?['role'] ?? '').toString();
       final eateryId = (profile?['eateryId'] ?? '').toString().trim();
+      final eateryChanged = _currentEateryId != eateryId;
       final nextIsAdmin = _isAdminFromProfile(profile);
       final shouldReload = !_isAdmin && nextIsAdmin;
       final nextShiftRequired = StaffShiftGate.isStaffRole(role) &&
@@ -543,6 +699,9 @@ class _POSScreenState extends State<POSScreen> {
         }
         _cartSheetTick.value++;
       });
+      if (eateryChanged) {
+        _initPendingOrdersStream();
+      }
       if (shouldReload) {
         await _loadMenuItems();
       }
@@ -748,7 +907,6 @@ class _POSScreenState extends State<POSScreen> {
                 availableServings: stock,
                 isAvailable: stock > 0,
                 description: '',
-                imageUrl: '',
               );
             }());
           }
@@ -834,32 +992,26 @@ class _POSScreenState extends State<POSScreen> {
     return _pinnedItemIds.contains(itemId);
   }
 
-  Future<void> _loadPendingOrders({bool showErrors = true}) async {
-    try {
-      final res = await ApiService.getPendingOrders(limit: 25);
-      final orders = List<Map<String, dynamic>>.from(res['data'] ?? const []);
+  void _initPendingOrdersStream() {
+    _pendingOrdersSubscription?.cancel();
+    _pendingOrdersSubscription =
+        ApiService.getPendingOrdersStream(limit: 25).listen((orders) {
       if (!mounted) return;
-      setState(() {
-        _pendingOrders = orders;
-      });
-    } catch (e) {
-      if (showErrors) {
-        _showInlineError('Failed to load pending orders: $e');
-      } else {
-        debugPrint('POS: background pending-orders refresh failed: $e');
-      }
-    }
+      setState(() => _pendingOrders = orders);
+    }, onError: (Object error) {
+      if (!mounted) return;
+      debugPrint('POS: pending-orders stream failed: $error');
+    });
   }
 
   Future<void> _pickPendingOrder() async {
-    await _loadPendingOrders();
     if (!mounted) return;
 
     final selected = await showDialog<Map<String, dynamic>?>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: const Text('Select Pending Order'),
+          title: const Text('Select Preparing Order'),
           content: SizedBox(
             width: 520,
             child: _pendingOrders.isEmpty
@@ -1017,7 +1169,7 @@ class _POSScreenState extends State<POSScreen> {
     final set = <String>{};
     // Add 'Pinned' if there are pinned items
     if (_pinnedItemIds.isNotEmpty) {
-      set.add('📌 Pinned');
+      set.add('Pinned');
     }
     for (final it in _menuItems) {
       final c = (it['category'] ?? '').toString().trim();
@@ -1026,8 +1178,8 @@ class _POSScreenState extends State<POSScreen> {
     final list = set.toList()
       ..sort((a, b) {
         // Always show Pinned first, then alphabetically
-        if (a == '📌 Pinned') return -1;
-        if (b == '📌 Pinned') return 1;
+        if (a == 'Pinned') return -1;
+        if (b == 'Pinned') return 1;
         return a.compareTo(b);
       });
     return ['All', ...list];
@@ -1082,7 +1234,7 @@ class _POSScreenState extends State<POSScreen> {
         .where((item) => _isPinned((item['id'] ?? '').toString()))
         .toList();
     if (pinnedItems.isNotEmpty) {
-      grouped['📌 Pinned'] = pinnedItems;
+      grouped['Pinned'] = pinnedItems;
     }
 
     // Then group by category (including pinned items in their original category too)
@@ -1100,8 +1252,8 @@ class _POSScreenState extends State<POSScreen> {
     final keys = grouped.keys.toList()
       ..sort((a, b) {
         // Always show Pinned first
-        if (a == '📌 Pinned') return -1;
-        if (b == '📌 Pinned') return 1;
+        if (a == 'Pinned') return -1;
+        if (b == 'Pinned') return 1;
         return a.toLowerCase().compareTo(b.toLowerCase());
       });
 
@@ -1145,74 +1297,135 @@ class _POSScreenState extends State<POSScreen> {
     );
   }
 
+  List<Map<String, dynamic>> _menuSearchBaseItems() {
+    final cats = _availableCategories();
+    final selected = cats.contains(_selectedCategory) ? _selectedCategory : 'All';
+    if (selected == 'All') return _menuItems;
+    if (selected == 'Pinned') {
+      return _menuItems
+          .where((m) => _isPinned((m['id'] ?? '').toString()))
+          .toList();
+    }
+    return _menuItems
+        .where((m) => _extractCategories(m).contains(selected) ||
+            (m['category'] ?? '').toString().trim() == selected)
+        .toList();
+  }
+
+  List<Map<String, dynamic>> _filteredMenuItems() {
+    final base = _menuSearchBaseItems();
+    final query = _menuSearchQuery.trim();
+    if (query.isEmpty) return base;
+    return filterAndRankMenuItems(base, query);
+  }
+
   Widget _buildCatalogControls() {
     final cats = _availableCategories();
     final theme = Theme.of(context);
-    return SizedBox(
-      height: 44,
-      child: Row(
+    final query = _menuSearchQuery.trim();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: cats.length <= 1
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surface,
-                        border: Border.all(color: theme.colorScheme.outline),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: DropdownButtonHideUnderline(
-                          child: DropdownButton<String>(
-                            value: cats.contains(_selectedCategory)
-                                ? _selectedCategory
-                                : cats.first,
-                            isDense: true,
-                            isExpanded: true,
+          SizedBox(
+            height: 40,
+            child: Row(
+              children: [
+                Expanded(
+                  child: cats.length <= 1
+                      ? const SizedBox.shrink()
+                      : DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surface,
+                            border: Border.all(color: theme.colorScheme.outline),
                             borderRadius: BorderRadius.circular(12),
-                            icon: const Icon(Icons.expand_more),
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              color: theme.colorScheme.onSurface,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            child: DropdownButtonHideUnderline(
+                              child: DropdownButton<String>(
+                                value: cats.contains(_selectedCategory)
+                                    ? _selectedCategory
+                                    : cats.first,
+                                isDense: true,
+                                isExpanded: true,
+                                borderRadius: BorderRadius.circular(12),
+                                icon: const Icon(Icons.expand_more),
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: theme.colorScheme.onSurface,
+                                ),
+                                items: cats
+                                    .map(
+                                      (cat) => DropdownMenuItem<String>(
+                                        value: cat,
+                                        child: Text(
+                                          cat,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    )
+                                    .toList(),
+                                onChanged: (cat) {
+                                  if (cat == null) return;
+                                  setState(() {
+                                    _selectedCategory = cat;
+                                  });
+                                },
+                              ),
                             ),
-                            items: cats
-                                .map(
-                                  (cat) => DropdownMenuItem<String>(
-                                    value: cat,
-                                    child: Text(
-                                      cat,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (cat) {
-                              if (cat == null) return;
-                              setState(() {
-                                _selectedCategory = cat;
-                              });
-                            },
                           ),
                         ),
+                ),
+                IconButton(
+                  tooltip:
+                      _showMenuList ? 'Switch to grid view' : 'Switch to list view',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => _showMenuList = !_showMenuList),
+                  icon: Icon(
+                    _showMenuList
+                        ? Icons.grid_view_outlined
+                        : Icons.view_list_outlined,
+                  ),
+                ),
+                if (_tableSelectionEnabled && _tableCount > 0) ...[
+                  const SizedBox(width: 4),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: ActionChip(
+                      avatar: Icon(Icons.table_restaurant_outlined,
+                          size: 16, color: theme.colorScheme.primary),
+                      label: Text(
+                        'Tables: ${_occupiedTables.length}/$_tableCount',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          color: theme.colorScheme.primary,
+                        ),
                       ),
+                      tooltip: 'Go to Orders / Tables',
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      side: BorderSide(color: theme.colorScheme.primary.withValues(alpha: 0.45)),
+                      backgroundColor: theme.colorScheme.primaryContainer.withValues(alpha: 0.4),
+                      onPressed: widget.onOpenTables,
                     ),
                   ),
-          ),
-          IconButton(
-            tooltip:
-                _showMenuList ? 'Switch to grid view' : 'Switch to list view',
-            visualDensity: VisualDensity.compact,
-            onPressed: () => setState(() => _showMenuList = !_showMenuList),
-            icon: Icon(
-              _showMenuList
-                  ? Icons.grid_view_outlined
-                  : Icons.view_list_outlined,
+                ],
+              ],
             ),
           ),
+          if (query.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                '${_filteredMenuItems().length} result${_filteredMenuItems().length == 1 ? '' : 's'} for "$query"',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -1223,102 +1436,125 @@ class _POSScreenState extends State<POSScreen> {
       return const Center(child: Text('No menu items found.'));
     }
 
-    return ListView.separated(
-      padding: const EdgeInsets.all(12),
-      itemCount: items.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        final id = (item['id'] ?? '').toString().trim();
-        final quantity = id.isEmpty ? 0 : _qtyInCart(id);
-        final inventoryItemId = (item['inventoryItemId'] ?? '').toString();
-        final recipeId = (item['recipeId'] ?? '').toString();
-        final isLinked = inventoryItemId.isNotEmpty || recipeId.isNotEmpty;
-        final servingsRaw = item['availableServings'];
-        final servings = servingsRaw is num
-            ? servingsRaw.toInt()
-            : int.tryParse((servingsRaw ?? '').toString()) ?? 0;
-        final manualAvailability = item['isAvailable'];
-        final manualOn = manualAvailability is bool ? manualAvailability : true;
-        final rawIssues = item['stockIssues'];
-        final hasStockIssues = rawIssues is List && rawIssues.isNotEmpty;
-        final unavailabilityReason = menuUnavailabilityReason(item);
-        final isAvailable =
-            manualOn && !(isLinked && (servings <= 0 || hasStockIssues));
-        final status =
-            unavailabilityReason.isEmpty ? 'Available' : unavailabilityReason;
-        final priceRaw = item['price'] ?? 0;
-        final price = priceRaw is num
-            ? priceRaw.toDouble()
-            : double.tryParse(priceRaw.toString()) ?? 0.0;
-        final category = (item['category'] ?? '').toString().trim();
+    final grouped = <String, List<Map<String, dynamic>>>{};
+    if (_selectedCategory == 'All') {
+      final pinnedItems = items
+          .where((item) => _isPinned((item['id'] ?? '').toString()))
+          .toList();
+      if (pinnedItems.isNotEmpty) {
+        grouped['Pinned'] = pinnedItems;
+      }
+    }
+    for (final item in items) {
+      final cats = _extractCategories(item);
+      final key = (cats.isNotEmpty
+              ? cats.first
+              : (item['category'] ?? '').toString().trim())
+          .trim();
+      final normalized = key.isEmpty ? 'Uncategorized' : key;
+      grouped.putIfAbsent(normalized, () => []).add(item);
+    }
+    final keys = grouped.keys.toList()
+      ..sort((a, b) {
+        if (a == 'Pinned') return -1;
+        if (b == 'Pinned') return 1;
+        return a.toLowerCase().compareTo(b.toLowerCase());
+      });
 
-        return Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.circle,
-                  size: 10,
-                  color: isAvailable
-                      ? Theme.of(context).colorScheme.secondary
-                      : Theme.of(context).colorScheme.error,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        (item['name'] ?? '').toString(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        [if (category.isNotEmpty) category, status].join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onSurfaceVariant,
-                            ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.end,
+    Widget row(Map<String, dynamic> item) {
+      final id = (item['id'] ?? '').toString().trim();
+      final quantity = id.isEmpty ? 0 : _qtyInCart(id);
+      final inventoryItemId = (item['inventoryItemId'] ?? '').toString();
+      final recipeId = (item['recipeId'] ?? '').toString();
+      final isLinked = inventoryItemId.isNotEmpty || recipeId.isNotEmpty;
+      final servingsRaw = item['availableServings'];
+      final servings = servingsRaw is num
+          ? servingsRaw.toInt()
+          : int.tryParse((servingsRaw ?? '').toString()) ?? 0;
+      final manualAvailability = item['isAvailable'];
+      final manualOn = manualAvailability is bool ? manualAvailability : true;
+      final rawIssues = item['stockIssues'];
+      final hasStockIssues = rawIssues is List && rawIssues.isNotEmpty;
+      final unavailabilityReason = menuUnavailabilityReason(item);
+      final isAvailable =
+          manualOn && !(isLinked && (servings <= 0 || hasStockIssues));
+      final status =
+          unavailabilityReason.isEmpty ? 'Available' : unavailabilityReason;
+      final priceRaw = item['price'] ?? 0;
+      final price = priceRaw is num
+          ? priceRaw.toDouble()
+          : double.tryParse(priceRaw.toString()) ?? 0.0;
+      final category = (item['category'] ?? '').toString().trim();
+
+      return Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                Icons.circle,
+                size: 10,
+                color: isAvailable
+                    ? Theme.of(context).colorScheme.secondary
+                    : Theme.of(context).colorScheme.error,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '₱${price.toStringAsFixed(2)}',
-                      style: const TextStyle(
-                        color: AppTheme.sageCyan,
-                        fontWeight: FontWeight.w800,
-                      ),
+                      (item['name'] ?? '').toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
+                    const SizedBox(height: 2),
+                    Text(
+                      [if (category.isNotEmpty) category, status].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurfaceVariant,
+                          ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 84,
+                child: Text(
+                  '₱${price.toStringAsFixed(2)}',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 164,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
                     if (quantity > 0)
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           IconButton(
-                            tooltip: 'Remove one',
+                            tooltip: 'Decrease',
                             visualDensity: VisualDensity.compact,
                             onPressed: () => _setQtyForItem(item, quantity - 1),
                             icon: const Icon(Icons.remove_circle_outline),
                           ),
                           Text(
                             '$quantity',
-                            style: const TextStyle(fontWeight: FontWeight.w800),
+                            style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                           IconButton(
-                            tooltip: 'Add one',
+                            tooltip: 'Increase',
                             visualDensity: VisualDensity.compact,
                             onPressed: isAvailable
                                 ? () => _setQtyForItem(item, quantity + 1)
@@ -1337,14 +1573,52 @@ class _POSScreenState extends State<POSScreen> {
                       ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(12),
+      itemCount: keys.length,
+      itemBuilder: (context, sectionIndex) {
+        final key = keys[sectionIndex];
+        final sectionItems = grouped[key] ?? const [];
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+              child: Row(
+                children: [
+                  Text(
+                    key,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Divider(
+                      color: Theme.of(context).colorScheme.outline,
+                      height: 1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            for (var i = 0; i < sectionItems.length; i++) ...[
+              row(sectionItems[i]),
+              if (i != sectionItems.length - 1) const SizedBox(height: 8),
+            ],
+            const SizedBox(height: 12),
+          ],
         );
       },
     );
   }
-
   void _updateQuantity(int index, int quantity) {
     if (quantity <= 0) {
       _removeFromCart(index);
@@ -1392,7 +1666,8 @@ class _POSScreenState extends State<POSScreen> {
       _totalAmount = 0.0;
       _newOrderTempId = '';
       _addRequestId = '';
-      _printReceipt = _printerAvailability.available &&
+      _printReceipt = (_printerAvailability[PrinterRole.counter]?.available ??
+              false) &&
           _receiptPrintingEnabled &&
           _autoPrintReceiptEnabled;
       if (!_addToExistingOrder) {
@@ -1411,44 +1686,33 @@ class _POSScreenState extends State<POSScreen> {
   }
 
   @override
+  void didUpdateWidget(covariant POSScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.globalSearchQuery != widget.globalSearchQuery) {
+      if (_globalMenuSearchListener != null) {
+        oldWidget.globalSearchQuery?.removeListener(_globalMenuSearchListener!);
+      }
+      _menuSearchQuery = widget.globalSearchQuery?.value.trim() ?? _menuSearchQuery;
+      if (_globalMenuSearchListener != null) {
+        widget.globalSearchQuery?.addListener(_globalMenuSearchListener!);
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    if (_globalMenuSearchListener != null) {
+      widget.globalSearchQuery?.removeListener(_globalMenuSearchListener!);
+    }
     _successDismissTimer?.cancel();
     _printerHintDismissTimer?.cancel();
+    _pendingOrdersSubscription?.cancel();
     _cartSheetTick.dispose();
     super.dispose();
   }
 
-  /// Completing an order goes through the payment dialog first: the cashier
-  /// picks the method (and tendered amount for cash), then the order is
-  /// created as completed with those details attached.
-  Future<void> _completeWithPayment() async {
-    if (!await _ensureOnDutyForOrder()) return;
-    await _loadReceiptSettings();
-    if (!mounted) return;
-
-    final shouldPrint = _shouldPrintReceipt;
-    final details = await showPaymentDetailsDialog(
-      context,
-      totalAmount: _totalAmount,
-    );
-    if (details == null) return; // cancelled
-
-    await _createOrder(
-      completeNow: true,
-      paymentDetails: details,
-      printReceipt: shouldPrint,
-    );
-  }
-
-  /// [completeNow] writes the order straight into 'completed'. That is passed
-  /// into the create call rather than completed afterwards, because createOrder
-  /// already deducts stock inside its own transaction — completing later would
-  /// deduct the same stock twice.
-  Future<void> _createOrder({
-    bool completeNow = false,
-    PaymentDetails? paymentDetails,
-    bool printReceipt = false,
-  }) async {
+  /// Creates a new order as preparing, capturing payment details up front.
+  Future<void> _createOrder() async {
     if (_cartItems.isEmpty) {
       _showInlineError('Cart is empty');
       return;
@@ -1504,6 +1768,65 @@ class _POSScreenState extends State<POSScreen> {
       return;
     }
 
+    OrderFinalizationResult? finalization;
+    if (!_addToExistingOrder) {
+      if (_tableSelectionEnabled && _tableCount <= 0) {
+        _showInlineError(
+          'Table selection is enabled but no tables are configured. Ask an admin to set the table count.',
+        );
+        return;
+      }
+      if (_tableSelectionEnabled) {
+        await _refreshOccupiedTables(silent: false);
+        if (!mounted) return;
+      }
+
+      finalization = await showOrderFinalizationDialog(
+        context,
+        totalAmount: _totalAmount,
+        gcashConfig: GcashPaymentConfig(
+          enabled: _gcashEnabled,
+          accountName: _gcashAccountName,
+          accountNumber: _gcashAccountNumber,
+          qrBase64: _gcashQrBase64,
+        ),
+        tableSelection: _tableSelectionEnabled
+            ? OrderTableSelection(
+                enabled: true,
+                tableCount: _tableCount,
+                occupiedTables: _occupiedTables,
+                tablesWithActiveOrders: _tablesWithActiveOrders,
+                mergedMemberToAnchor: _mergedMemberToAnchor,
+                mergedGroups: _mergedGroups,
+                onClearTable: (tableNumber) async {
+                  await ApiService.clearTable(tableNumber);
+                  if (!mounted) return;
+                  await _refreshOccupiedTables();
+                },
+                onMergeTables: (anchor, members) async {
+                  await ApiService.mergeTables(anchorTable: anchor, memberTables: members);
+                  if (!mounted) return;
+                  await _refreshOccupiedTables();
+                },
+              )
+            : null,
+      );
+      if (finalization == null || !mounted) return;
+
+      final selectedTable = finalization.tableNumber;
+      if (selectedTable != null && _occupiedTables.contains(selectedTable)) {
+        // A freshly-merged anchor is occupied by its merge session; allow it.
+        final mergedGroup = _mergedGroups[selectedTable];
+        final isMergedAnchor = mergedGroup != null && mergedGroup.length > 1;
+        if (!isMergedAnchor) {
+          _showInlineError(
+            'Table $selectedTable is no longer available. Please choose another table.',
+          );
+          return;
+        }
+      }
+    }
+
     if (_addToExistingOrder && _targetPendingOrderId.trim().isEmpty) {
       await _pickPendingOrder();
       if (!mounted) return;
@@ -1516,8 +1839,6 @@ class _POSScreenState extends State<POSScreen> {
       _cartSheetTick.value++;
       _isLoading = true;
     });
-
-    Map<String, dynamic>? createdOrder;
 
     try {
       final List<Map<String, dynamic>> orderItems;
@@ -1578,19 +1899,23 @@ class _POSScreenState extends State<POSScreen> {
           addRequestId: requestId,
         );
       } else {
-        final result = await ApiService.createOrder(
+        final created = await ApiService.createOrder(
           items: orderItems,
-          paymentMethod: paymentDetails?.method ?? 'cash',
+          paymentMethod: finalization?.payment.method ?? 'cash',
           orderId: _newOrderTempId.isNotEmpty ? _newOrderTempId : null,
-          completeNow: completeNow,
-          amountReceived: paymentDetails?.amountReceived,
-          change: paymentDetails?.change,
-          referenceNumber: paymentDetails?.referenceNumber,
-          paymentStatus: paymentDetails?.paymentStatus ?? 'paid',
+          completeNow: false,
+          amountReceived: finalization?.payment.amountReceived,
+          change: finalization?.payment.change,
+          referenceNumber: finalization?.payment.referenceNumber,
+          paymentStatus: finalization?.payment.paymentStatus ?? 'pending',
+          tableNumber: finalization?.tableNumber,
         );
-        createdOrder = Map<String, dynamic>.from(
-          (result['data'] as Map?) ?? const <String, dynamic>{},
-        );
+        unawaited(_autoPrintKitchenTicket(
+          order: (created['data'] as Map?)?.cast<String, dynamic>() ??
+              <String, dynamic>{},
+          items: orderItems,
+          tableNumber: finalization?.tableNumber,
+        ));
       }
 
       if (mounted) {
@@ -1601,16 +1926,9 @@ class _POSScreenState extends State<POSScreen> {
           _inlineErrorContext = null;
           _inlineErrorRetry = null;
           _inlineErrorActionLabel = null;
-          // Show the confirmation inside the open cart panel rather than a
-          // screen-level snackbar.
           _cartSuccessMessage = _addToExistingOrder
               ? 'Items added to order!'
-              : completeNow
-                  ? (paymentDetails?.change != null
-                      ? 'Order completed! Change: '
-                          '₱${paymentDetails!.change!.toStringAsFixed(2)}'
-                      : 'Order completed and recorded!')
-                  : 'Order opened as a pending tab.';
+              : 'Order created with payment. Mark items prepared in Orders when ready.';
         });
         _successDismissTimer?.cancel();
         _successDismissTimer = Timer(const Duration(seconds: 5), () {
@@ -1619,18 +1937,7 @@ class _POSScreenState extends State<POSScreen> {
         });
         _clearCart(dismissSuccess: false);
 
-        final orderForReceipt = createdOrder;
-        if (completeNow &&
-            printReceipt &&
-            orderForReceipt != null &&
-            _printerAvailability.available) {
-          unawaited(
-            _printOrderReceipt(orderForReceipt, orderItems, paymentDetails),
-          );
-        }
-
         unawaited(_loadMenuItems(showErrors: false));
-        unawaited(_loadPendingOrders(showErrors: false));
 
         // Success haptic feedback
         HapticHelper.orderComplete();
@@ -1648,51 +1955,6 @@ class _POSScreenState extends State<POSScreen> {
         operationContext: 'order',
       );
     }
-  }
-
-  Future<void> _printOrderReceipt(
-    Map<String, dynamic> order,
-    List<Map<String, dynamic>> items,
-    PaymentDetails? details,
-  ) async {
-    final total = (order['totalAmount'] as num?)?.toDouble() ??
-        items.fold<double>(
-          0,
-          (sum, item) => sum + ((item['subtotal'] as num?)?.toDouble() ?? 0),
-        );
-    final result = await ReceiptPrinterService.printOrder(
-      orderId: (order['id'] ?? _newOrderTempId).toString(),
-      items: items,
-      totalAmount: total,
-      paymentMethod:
-          details?.method ?? (order['paymentMethod'] ?? 'cash').toString(),
-      amountReceived: details?.amountReceived ??
-          (order['amountReceived'] as num?)?.toDouble(),
-      change: details?.change ?? (order['change'] as num?)?.toDouble(),
-      referenceNumber: details?.referenceNumber ??
-          (order['referenceNumber'] ?? '').toString(),
-      paymentStatus: details?.paymentStatus ??
-          (order['paymentStatus'] ?? 'paid').toString(),
-      createdAt: _orderCreatedAt(order),
-      footer: _receiptFooter,
-    );
-    if (!mounted) return;
-    if (result.printed) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Receipt printed.')),
-      );
-      return;
-    }
-    final error = result.error ?? 'Unknown error';
-    _showInlineError('Order saved, but the receipt did not print: $error');
-  }
-
-  DateTime _orderCreatedAt(Map<String, dynamic> order) {
-    final raw = order['createdAt'];
-    if (raw is Timestamp) return raw.toDate();
-    if (raw is DateTime) return raw;
-    if (raw is String) return DateTime.tryParse(raw) ?? DateTime.now();
-    return DateTime.now();
   }
 
   List<Map<String, dynamic>> _processMenuItems(
@@ -1758,17 +2020,8 @@ class _POSScreenState extends State<POSScreen> {
                             ? (isShortHeight ? 0.70 : 0.74)
                             : (isShortHeight ? 0.78 : 0.82);
 
-                final filteredMenuItems = _selectedCategory == 'All'
-                    ? _menuItems
-                    : _selectedCategory == '📌 Pinned'
-                        ? _menuItems
-                            .where((m) => _isPinned((m['id'] ?? '').toString()))
-                            .toList()
-                        : _menuItems
-                            .where((m) =>
-                                (m['category'] ?? '').toString().trim() ==
-                                _selectedCategory)
-                            .toList();
+                final menuSearchActive = _menuSearchQuery.trim().isNotEmpty;
+                final filteredMenuItems = _filteredMenuItems();
 
                 return Scaffold(
                   appBar: widget.showAppBar
@@ -1782,7 +2035,7 @@ class _POSScreenState extends State<POSScreen> {
                               : null,
                           titleText: _addToExistingOrder &&
                                   _targetPendingOrderId.trim().isNotEmpty
-                              ? 'Add Items — Order #${_shortOrderId(_targetPendingOrderId)}'
+                              ? 'Add Items - Order #${_shortOrderId(_targetPendingOrderId)}'
                               : 'Point of Sale',
                           actions: [
                             const SageHeaderButton(),
@@ -1976,54 +2229,78 @@ class _POSScreenState extends State<POSScreen> {
                                           childAspectRatio: childAspectRatio,
                                           isCompact: isCompact,
                                         )
-                                      : (_showMenuList
-                                          ? _buildMenuList(filteredMenuItems)
-                                          : _selectedCategory == 'All'
-                                              ? _buildMenuByCategory(
-                                                  items: filteredMenuItems,
-                                                  crossAxisCount:
-                                                      crossAxisCount,
-                                                  childAspectRatio:
-                                                      childAspectRatio,
-                                                )
-                                              : GridView.builder(
-                                                  padding:
-                                                      const EdgeInsets.all(12),
-                                                  gridDelegate:
-                                                      SliverGridDelegateWithFixedCrossAxisCount(
-                                                    crossAxisCount:
-                                                        crossAxisCount,
-                                                    childAspectRatio:
-                                                        childAspectRatio,
-                                                    crossAxisSpacing: 12,
-                                                    mainAxisSpacing: 12,
-                                                  ),
-                                                  itemCount:
-                                                      filteredMenuItems.length,
-                                                  itemBuilder:
-                                                      (context, index) {
-                                                    final item =
-                                                        filteredMenuItems[
-                                                            index];
-                                                    final id =
-                                                        (item['id'] ?? '')
-                                                            .toString()
-                                                            .trim();
-                                                    final qty = id.isEmpty
-                                                        ? 0
-                                                        : _qtyInCart(id);
-                                                    return _MenuItemCard(
-                                                      item: item,
-                                                      quantityInCart: qty,
-                                                      onIncrement: () =>
-                                                          _setQtyForItem(
-                                                              item, qty + 1),
-                                                      onDecrement: () =>
-                                                          _setQtyForItem(
-                                                              item, qty - 1),
-                                                    );
-                                                  },
-                                                )),
+                                      : (filteredMenuItems.isEmpty && menuSearchActive
+                                          ? Center(
+                                              child: Padding(
+                                                padding: const EdgeInsets.all(24),
+                                                child: Column(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(Icons.search_off, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                                                    const SizedBox(height: 12),
+                                                    Text('No items match "${_menuSearchQuery.trim()}"', textAlign: TextAlign.center),
+                                                    const SizedBox(height: 8),
+                                                    TextButton(
+                                                      onPressed: () {
+                                                        widget.globalSearchQuery?.value = '';
+                                                        setState(() {
+                                                          _menuSearchQuery = '';
+                                                        });
+                                                      },
+                                                      child: const Text('Clear search'),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            )
+                                          : (_showMenuList
+                                              ? _buildMenuList(filteredMenuItems)
+                                              : (menuSearchActive || _selectedCategory != 'All')
+                                                  ? GridView.builder(
+                                                      padding:
+                                                          const EdgeInsets.all(12),
+                                                      gridDelegate:
+                                                          SliverGridDelegateWithFixedCrossAxisCount(
+                                                        crossAxisCount:
+                                                            crossAxisCount,
+                                                        childAspectRatio:
+                                                            childAspectRatio,
+                                                        crossAxisSpacing: 12,
+                                                        mainAxisSpacing: 12,
+                                                      ),
+                                                      itemCount:
+                                                          filteredMenuItems.length,
+                                                      itemBuilder:
+                                                          (context, index) {
+                                                        final item =
+                                                            filteredMenuItems[
+                                                                index];
+                                                        final id =
+                                                            (item['id'] ?? '')
+                                                                .toString()
+                                                                .trim();
+                                                        final qty = id.isEmpty
+                                                            ? 0
+                                                            : _qtyInCart(id);
+                                                        return _MenuItemCard(
+                                                          item: item,
+                                                          quantityInCart: qty,
+                                                          onIncrement: () =>
+                                                              _setQtyForItem(
+                                                                  item, qty + 1),
+                                                          onDecrement: () =>
+                                                              _setQtyForItem(
+                                                                  item, qty - 1),
+                                                        );
+                                                      },
+                                                    )
+                                                  : _buildMenuByCategory(
+                                                      items: filteredMenuItems,
+                                                      crossAxisCount:
+                                                          crossAxisCount,
+                                                      childAspectRatio:
+                                                          childAspectRatio,
+                                                    ))),
                                 ),
                               ],
                             )
@@ -2043,60 +2320,84 @@ class _POSScreenState extends State<POSScreen> {
                                                     childAspectRatio,
                                                 isCompact: isCompact,
                                               )
-                                            : (_showMenuList
-                                                ? _buildMenuList(
-                                                    filteredMenuItems)
-                                                : _selectedCategory == 'All'
-                                                    ? _buildMenuByCategory(
-                                                        items:
-                                                            filteredMenuItems,
-                                                        crossAxisCount:
-                                                            crossAxisCount,
-                                                        childAspectRatio:
-                                                            childAspectRatio,
-                                                      )
-                                                    : GridView.builder(
-                                                        padding:
-                                                            const EdgeInsets
-                                                                .all(12),
-                                                        gridDelegate:
-                                                            SliverGridDelegateWithFixedCrossAxisCount(
-                                                          crossAxisCount:
-                                                              crossAxisCount,
-                                                          childAspectRatio:
-                                                              childAspectRatio,
-                                                          crossAxisSpacing: 12,
-                                                          mainAxisSpacing: 12,
-                                                        ),
-                                                        itemCount:
-                                                            filteredMenuItems
-                                                                .length,
-                                                        itemBuilder:
-                                                            (context, index) {
-                                                          final item =
-                                                              filteredMenuItems[
-                                                                  index];
-                                                          final id =
-                                                              (item['id'] ?? '')
-                                                                  .toString()
-                                                                  .trim();
-                                                          final qty = id.isEmpty
-                                                              ? 0
-                                                              : _qtyInCart(id);
-                                                          return _MenuItemCard(
-                                                            item: item,
-                                                            quantityInCart: qty,
-                                                            onIncrement: () =>
-                                                                _setQtyForItem(
-                                                                    item,
-                                                                    qty + 1),
-                                                            onDecrement: () =>
-                                                                _setQtyForItem(
-                                                                    item,
-                                                                    qty - 1),
-                                                          );
-                                                        },
-                                                      )),
+                                            : (filteredMenuItems.isEmpty && menuSearchActive
+                                                ? Center(
+                                                    child: Padding(
+                                                      padding: const EdgeInsets.all(24),
+                                                      child: Column(
+                                                        mainAxisSize: MainAxisSize.min,
+                                                        children: [
+                                                          Icon(Icons.search_off, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                                                          const SizedBox(height: 12),
+                                                          Text('No items match "${_menuSearchQuery.trim()}"', textAlign: TextAlign.center),
+                                                          const SizedBox(height: 8),
+                                                          TextButton(
+                                                            onPressed: () {
+                                                              widget.globalSearchQuery?.value = '';
+                                                              setState(() {
+                                                                _menuSearchQuery = '';
+                                                              });
+                                                            },
+                                                            child: const Text('Clear search'),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  )
+                                                : (_showMenuList
+                                                    ? _buildMenuList(
+                                                        filteredMenuItems)
+                                                    : (menuSearchActive || _selectedCategory != 'All')
+                                                        ? GridView.builder(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .all(12),
+                                                            gridDelegate:
+                                                                SliverGridDelegateWithFixedCrossAxisCount(
+                                                              crossAxisCount:
+                                                                  crossAxisCount,
+                                                              childAspectRatio:
+                                                                  childAspectRatio,
+                                                              crossAxisSpacing: 12,
+                                                              mainAxisSpacing: 12,
+                                                            ),
+                                                            itemCount:
+                                                                filteredMenuItems
+                                                                    .length,
+                                                            itemBuilder:
+                                                                (context, index) {
+                                                              final item =
+                                                                  filteredMenuItems[
+                                                                      index];
+                                                              final id =
+                                                                  (item['id'] ?? '')
+                                                                      .toString()
+                                                                      .trim();
+                                                              final qty = id.isEmpty
+                                                                  ? 0
+                                                                  : _qtyInCart(id);
+                                                              return _MenuItemCard(
+                                                                item: item,
+                                                                quantityInCart: qty,
+                                                                onIncrement: () =>
+                                                                    _setQtyForItem(
+                                                                        item,
+                                                                        qty + 1),
+                                                                onDecrement: () =>
+                                                                    _setQtyForItem(
+                                                                        item,
+                                                                        qty - 1),
+                                                              );
+                                                            },
+                                                          )
+                                                        : _buildMenuByCategory(
+                                                            items:
+                                                                filteredMenuItems,
+                                                            crossAxisCount:
+                                                                crossAxisCount,
+                                                            childAspectRatio:
+                                                                childAspectRatio,
+                                                          ))),
                                       ),
                                     ],
                                   ),
@@ -2126,14 +2427,13 @@ class _POSScreenState extends State<POSScreen> {
                                       baselineQtyByMenuId: _baselineQtyByMenuId,
                                       showReceiptToggle: _showReceiptToggle,
                                       showPrinterSetup: !_addToExistingOrder,
+                                      showKitchenPrinterSetup:
+                                          !_addToExistingOrder &&
+                                              _kitchenPrintingEnabled,
                                       showPrinterUnavailableHint:
                                           _showPrinterUnavailableHint,
-                                      printerAvailable:
-                                          _printerAvailability.available,
-                                      printerName:
-                                          _printerAvailability.printerName,
-                                      printerMessage:
-                                          _printerAvailability.message,
+                                      printerHintRole: _printerHintRole,
+                                      printerAvailability: _printerAvailability,
                                       onSetupPrinter: _openPrinterSetup,
                                       printReceipt: _printReceipt,
                                       onPrintReceiptChanged: _setPrintReceipt,
@@ -2142,7 +2442,6 @@ class _POSScreenState extends State<POSScreen> {
                                       onRemove: (index) =>
                                           _removeFromCart(index),
                                       onCreateOrder: () => _createOrder(),
-                                      onCompleteOrder: _completeWithPayment,
                                       onClearCart: _clearCart,
                                       actionLabel: _addToExistingOrder
                                           ? 'Add Items'
@@ -2190,17 +2489,16 @@ class _CartPanel extends StatelessWidget {
     required this.baselineQtyByMenuId,
     this.showReceiptToggle = false,
     this.showPrinterSetup = false,
+    this.showKitchenPrinterSetup = false,
     this.showPrinterUnavailableHint = false,
-    required this.printerAvailable,
-    this.printerName = '',
-    required this.printerMessage,
+    this.printerHintRole = PrinterRole.counter,
+    required this.printerAvailability,
     this.onSetupPrinter,
     this.printReceipt = true,
     this.onPrintReceiptChanged,
     required this.onQuantityChanged,
     required this.onRemove,
     required this.onCreateOrder,
-    required this.onCompleteOrder,
     required this.onClearCart,
     this.actionLabel = 'Create Order',
   }) : super(key: key);
@@ -2223,21 +2521,18 @@ class _CartPanel extends StatelessWidget {
   final Map<String, int> baselineQtyByMenuId;
   final bool showReceiptToggle;
   final bool showPrinterSetup;
+  final bool showKitchenPrinterSetup;
   final bool showPrinterUnavailableHint;
-  final bool printerAvailable;
-  final String printerName;
-  final String printerMessage;
-  final VoidCallback? onSetupPrinter;
+  final PrinterRole printerHintRole;
+  final Map<PrinterRole, PrinterAvailabilityResult> printerAvailability;
+  final void Function(PrinterRole role)? onSetupPrinter;
   final bool printReceipt;
   final ValueChanged<bool>? onPrintReceiptChanged;
   final void Function(int index, int quantity) onQuantityChanged;
   final void Function(int index) onRemove;
 
-  /// Creates the order leaving it pending so it can be edited later.
+  /// Creates the order (preparing) so it can be tracked and completed later.
   final Future<void> Function() onCreateOrder;
-
-  /// Creates the order and records it as already completed.
-  final Future<void> Function() onCompleteOrder;
 
   final VoidCallback onClearCart;
   final String actionLabel;
@@ -2610,18 +2905,43 @@ class _CartPanel extends StatelessWidget {
           if (showPrinterSetup && onSetupPrinter != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
-              child: ReceiptPrinterTile(
-                printerName: printerName,
-                connected: printerAvailable,
-                onSetup: onSetupPrinter!,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ReceiptPrinterTile(
+                    roleLabel: 'Counter printer',
+                    printerName:
+                        printerAvailability[PrinterRole.counter]?.printerName ??
+                            '',
+                    connected:
+                        printerAvailability[PrinterRole.counter]?.available ??
+                            false,
+                    onSetup: () => onSetupPrinter!(PrinterRole.counter),
+                  ),
+                  if (showKitchenPrinterSetup) ...[
+                    const Divider(height: 1),
+                    ReceiptPrinterTile(
+                      roleLabel: 'Kitchen printer',
+                      printerName:
+                          printerAvailability[PrinterRole.kitchen]?.printerName ??
+                              '',
+                      connected:
+                          printerAvailability[PrinterRole.kitchen]?.available ??
+                              false,
+                      onSetup: () => onSetupPrinter!(PrinterRole.kitchen),
+                    ),
+                  ],
+                ],
               ),
             ),
-          if (showReceiptToggle &&
-              showPrinterUnavailableHint &&
-              !printerAvailable)
+          if (showPrinterUnavailableHint &&
+              !(printerAvailability[printerHintRole]?.available ?? false))
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-              child: ReceiptPrinterHint(message: printerMessage),
+              child: ReceiptPrinterHint(
+                message: printerAvailability[printerHintRole]?.message ??
+                    'Printer is unavailable.',
+              ),
             ),
           if (showReceiptToggle)
             Padding(
@@ -2631,8 +2951,13 @@ class _CartPanel extends StatelessWidget {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 title: const Text('Print receipt'),
                 subtitle: Text(
-                  printerAvailable && printerName.trim().isNotEmpty
-                      ? 'Print after this order is completed via ${printerName.trim()}.'
+                  (printerAvailability[PrinterRole.counter]?.available ??
+                              false) &&
+                          (printerAvailability[PrinterRole.counter]?.printerName
+                                  .trim() ??
+                                  '')
+                              .isNotEmpty
+                      ? 'Print after this order is completed via ${printerAvailability[PrinterRole.counter]!.printerName.trim()}.'
                       : 'Print after this order is completed.',
                 ),
                 secondary: const Icon(Icons.receipt_long_outlined),
@@ -2642,128 +2967,45 @@ class _CartPanel extends StatelessWidget {
             ),
           Padding(
             padding: const EdgeInsets.all(12),
-            child: isAddToExistingOrder
-                // Appending to someone's open order always leaves it pending —
-                // completing it is a separate, deliberate action elsewhere.
-                ? SizedBox(
-                    width: double.infinity,
-                    child: _withShiftBlockedTap(
-                      ElevatedButton(
-                        onPressed: orderDisabled ? null : onCreateOrder,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: theme.colorScheme.primary,
-                          foregroundColor: theme.colorScheme.onPrimary,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        child: isLoading
-                            ? SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  color: theme.colorScheme.onPrimary,
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : Text(
-                                actionLabel,
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  color: theme.colorScheme.onPrimary,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                      ),
+            child: SizedBox(
+              width: double.infinity,
+              child: _withShiftBlockedTap(
+                ElevatedButton.icon(
+                  onPressed: orderDisabled ? null : onCreateOrder,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: theme.colorScheme.primary,
+                    foregroundColor: theme.colorScheme.onPrimary,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                  )
-                : Row(
-                    children: [
-                      Expanded(
-                        child: _withShiftBlockedTap(
-                          OutlinedButton(
-                            onPressed: orderDisabled ? null : onCreateOrder,
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: theme.colorScheme.primary,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              side:
-                                  BorderSide(color: theme.colorScheme.primary),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: isLoading
-                                ? SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      color: theme.colorScheme.primary,
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.schedule,
-                                          size: 20,
-                                          color: theme.colorScheme.primary),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        'Open Tab',
-                                        style: theme.textTheme.labelLarge
-                                            ?.copyWith(
-                                          color: theme.colorScheme.primary,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: _withShiftBlockedTap(
-                          ElevatedButton(
-                            onPressed: orderDisabled ? null : onCompleteOrder,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.sageSuccess,
-                              foregroundColor: AppTheme.sageNavy,
-                              padding: const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: isLoading
-                                ? SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      color: AppTheme.sageNavy,
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.check_circle,
-                                          size: 20, color: AppTheme.sageNavy),
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        'Complete',
-                                        style: theme.textTheme.labelLarge
-                                            ?.copyWith(
-                                          color: AppTheme.sageNavy,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
+                  icon: isLoading
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            color: theme.colorScheme.onPrimary,
+                            strokeWidth: 2,
+                          ),
+                        )
+                      : Icon(
+                          isAddToExistingOrder
+                              ? Icons.playlist_add
+                              : Icons.add_shopping_cart,
+                          size: 20,
+                          color: theme.colorScheme.onPrimary,
+                        ),
+                  label: Text(
+                    actionLabel,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onPrimary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -2807,24 +3049,7 @@ class _MenuItemCard extends StatelessWidget {
     required this.onDecrement,
   }) : super(key: key);
 
-  String _getInitials(String name) {
-    if (name.isEmpty) return '';
-    // Remove parentheses and their contents
-    var cleaned = name.replaceAll(RegExp(r'\([^)]*\)'), '');
-    // Remove special characters, keep only letters and spaces
-    cleaned = cleaned.replaceAll(RegExp(r'[^a-zA-Z\s]'), '');
-    cleaned = cleaned.trim();
-    final words =
-        cleaned.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
-    if (words.isEmpty) return '';
-    if (words.length == 1) {
-      return words[0].substring(0, 1).toUpperCase();
-    }
-    return words
-        .take(2)
-        .map((w) => w.isNotEmpty ? w[0].toUpperCase() : '')
-        .join('');
-  }
+
 
   @override
   Widget build(BuildContext context) {
@@ -2851,27 +3076,9 @@ class _MenuItemCard extends StatelessWidget {
     final price = priceRaw is num
         ? priceRaw.toDouble()
         : double.tryParse(priceRaw.toString()) ?? 0.0;
-
-    final imageUrl = (item['imageUrl'] ?? '').toString().trim();
-    final rawImageAlignmentX = item['imageAlignmentX'] is num
-        ? (item['imageAlignmentX'] as num).toDouble()
-        : double.tryParse((item['imageAlignmentX'] ?? '').toString()) ?? 0.0;
-    final imageAlignmentX = rawImageAlignmentX < -1.0
-        ? -1.0
-        : rawImageAlignmentX > 1.0
-            ? 1.0
-            : rawImageAlignmentX;
-    final rawImageAlignmentY = item['imageAlignmentY'] is num
-        ? (item['imageAlignmentY'] as num).toDouble()
-        : double.tryParse((item['imageAlignmentY'] ?? '').toString()) ?? 0.0;
-    final imageAlignmentY = rawImageAlignmentY < -1.0
-        ? -1.0
-        : rawImageAlignmentY > 1.0
-            ? 1.0
-            : rawImageAlignmentY;
     final fullName = (item['name'] ?? '').toString();
+    final initials = menuItemInitials(fullName);
     final theme = Theme.of(context);
-    final initials = _getInitials(fullName);
 
     return Card(
       elevation: 0,
@@ -2897,25 +3104,6 @@ class _MenuItemCard extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        if (imageUrl.isNotEmpty)
-                          Image.network(
-                            imageUrl,
-                            fit: BoxFit.cover,
-                            alignment:
-                                Alignment(imageAlignmentX, imageAlignmentY),
-                            errorBuilder: (context, error, stackTrace) =>
-                                Container(
-                              color: theme.colorScheme.surfaceVariant,
-                              alignment: Alignment.center,
-                              child: Text(
-                                'Image not available',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          )
-                        else
                           Container(
                             color: theme.colorScheme.surfaceVariant,
                             alignment: Alignment.center,

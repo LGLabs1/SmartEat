@@ -48,6 +48,60 @@ Future<String> loadSageDisplayName(BuildContext context) async {
 
 // ── Summary views ──────────────────────────────────────────────────────────
 
+Widget buildSageHealthBar(AIAssistantProvider provider, {double width = 92}) {
+  final health = provider.sageHealth;
+  final budget = health['budget'] is Map<String, dynamic>
+      ? health['budget'] as Map<String, dynamic>
+      : const <String, dynamic>{};
+  final status = (health['status'] ?? 'good').toString();
+  final online = health['online'] == true || status == 'good' || status == 'warn' || status == 'critical';
+  final tokensUsed = (budget['tokensUsed'] as num?)?.toInt() ?? 0;
+  final tokenLimit = (budget['tokenLimit'] as num?)?.toInt() ?? 250000;
+  final tokensRemaining = (budget['tokensRemaining'] as num?)?.toInt() ?? (tokenLimit - tokensUsed).clamp(0, tokenLimit);
+  final pctRemaining = tokenLimit > 0 ? (tokensRemaining / tokenLimit).clamp(0.0, 1.0) : 1.0;
+  final percent = (pctRemaining * 100).round();
+
+  Color color;
+  if (!online || status == 'offline' || status == 'disabled' || status == 'not_configured') {
+    color = Colors.redAccent;
+  } else if (pctRemaining <= 0.10 || status == 'critical') {
+    color = Colors.orangeAccent;
+  } else if (pctRemaining <= 0.30 || status == 'warn') {
+    color = Colors.amberAccent;
+  } else {
+    color = const Color(0xFF4ADE80);
+  }
+
+  return SizedBox(
+    width: width,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Sage health $percent%',
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.72),
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+            height: 1.1,
+          ),
+        ),
+        const SizedBox(height: 4),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            value: pctRemaining,
+            minHeight: 4,
+            backgroundColor: Colors.white.withValues(alpha: 0.12),
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 Widget buildLatestBriefingCard(SageBriefingContent briefing) {
   return Container(
     width: double.infinity,

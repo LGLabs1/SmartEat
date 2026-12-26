@@ -12,6 +12,7 @@ import '../../../../../widgets/skeleton_loaders.dart';
 import '../../data/models/purchase_receipt.dart';
 import '../../data/models/stock_movement.dart';
 import '../../domain/services/fifo_queue.dart';
+import '../../domain/services/unit_conversion.dart';
 import '../../domain/usecases/cogs.dart';
 import '../../domain/usecases/health_score.dart';
 import '../../domain/usecases/inventory_value.dart';
@@ -84,7 +85,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   String _qty(num? v, [String unit = '']) {
     final d = (v ?? 0).toDouble();
-    final s = d % 1 == 0 ? d.toStringAsFixed(0) : d.toStringAsFixed(2);
+    final s = UnitConversion.formatNumber(d);
     return unit.trim().isEmpty ? s : '$s $unit';
   }
 
@@ -573,7 +574,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                     children: [
                                       Expanded(child: Text(e.item.name)),
                                       Text(
-                                        '${e.item.currentStock.toStringAsFixed(2)} / ${e.item.minStock.toStringAsFixed(2)} ${e.item.unit}',
+                                        '${UnitConversion.formatNumber(e.item.currentStock)} / ${UnitConversion.formatNumber(e.item.minStock)} ${e.item.unit}',
                                         style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                             color: AppTheme.warning),
@@ -632,7 +633,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                     children: [
                                       Expanded(child: Text(s.item.name)),
                                       Text(
-                                        '${s.suggestedQtyBase.toStringAsFixed(2)} ${s.item.unit}',
+                                        '${UnitConversion.formatNumber(s.suggestedQtyBase)} ${s.item.unit}',
                                         style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                             color: AppTheme.warning),
