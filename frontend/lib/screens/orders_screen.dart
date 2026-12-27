@@ -54,6 +54,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     with SingleTickerProviderStateMixin {
   Stream<List<Map<String, dynamic>>>? _ordersStream;
   StreamSubscription<List<Map<String, dynamic>>>? _tableLocksSubscription;
+  StreamSubscription<PosSettings>? _tableSettingsSubscription;
   Timer? _waitTicker;
   DateTime? _ordersStreamDate;
   bool _isRefreshingToday = false;
@@ -236,7 +237,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     });
     _initOrdersStream();
     _initTableLocksStream();
-    _loadTableSettings();
+    _initTableSettingsStream();
     _syncBackHandler();
   }
 
@@ -254,6 +255,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     _mergePulseController.dispose();
     _waitTicker?.cancel();
     _tableLocksSubscription?.cancel();
+    _tableSettingsSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -283,6 +285,24 @@ class _OrdersScreenState extends State<OrdersScreen>
       if (!mounted) return;
       setState(() => _tableLocksError = error.toString());
     });
+  }
+
+  void _initTableSettingsStream() {
+    _loadingTableSettings = true;
+    _tableSettingsSubscription = PosSettingsService.watch().listen(
+      (settings) {
+        if (!mounted) return;
+        setState(() {
+          _tableSettings = settings;
+          _loadingTableSettings = false;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() => _loadingTableSettings = false);
+        _showInlineError(error, operationContext: 'settings');
+      },
+    );
   }
 
   Future<void> _loadTableSettings() async {

@@ -27,6 +27,14 @@ void main() {
     final deadline = DateTime(2026, 12, 28, 0);
 
     expect(
+      OrderAutoVoidPolicy.deadline(createdAt, 2),
+      DateTime(2026, 12, 27, 2),
+    );
+    expect(
+      OrderAutoVoidPolicy.deadline(createdAt, 48),
+      DateTime(2026, 12, 29, 0),
+    );
+    expect(
       OrderAutoVoidPolicy.isNearDeadline(
         createdAt: createdAt,
         afterHours: 24,

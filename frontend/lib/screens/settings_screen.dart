@@ -1569,7 +1569,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               initialValue: _orderAutoVoidAfterHours,
               decoration: const InputDecoration(
                 labelText: 'Void active orders after',
-                helperText: 'Measured from when the order was created.',
+                helperText:
+                    'Each order is timed from creation and voids when due while SmartEat is open. Closed-app orders are voided when the app reopens.',
                 border: OutlineInputBorder(),
                 isDense: true,
               ),

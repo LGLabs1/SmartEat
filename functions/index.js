@@ -2,9 +2,7 @@ const crypto = require('crypto');
 
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { onDocumentCreated } = require('firebase-functions/v2/firestore');
-const { onSchedule } = require('firebase-functions/v2/scheduler');
 const { defineSecret } = require('firebase-functions/params');
-const { runAutoVoidExpiredOrders } = require('./order_auto_void');
 const admin = require('firebase-admin');
 const { Resend } = require('resend');
 admin.initializeApp();
@@ -300,21 +298,6 @@ exports.onOrderCreatedAdjustMenuServings = onDocumentCreated(
         { merge: true }
       );
 
-      exports.autoVoidExpiredOrders = onSchedule(
-        {
-          schedule: 'every 1 minutes',
-          timeZone: 'Asia/Manila',
-          timeoutSeconds: 540,
-          maxInstances: 1,
-        },
-        async () => {
-          const result = await runAutoVoidExpiredOrders({
-            firestore: admin.firestore(),
-            FieldValue: admin.firestore.FieldValue,
-          });
-          console.info(`[auto-void] ${JSON.stringify(result)}`);
-        }
-      );
       return;
     }
 

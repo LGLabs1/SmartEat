@@ -8,6 +8,7 @@ import '../features/finance/data/finance_metrics.dart';
 import '../features/inventory/domain/services/order_stock_movement.dart';
 import '../features/inventory/domain/services/recipe_consumption.dart';
 import '../features/inventory/domain/services/unit_conversion.dart';
+import '../utils/order_auto_void.dart';
 import '../utils/order_query_key.dart';
 import '../utils/staff_utils.dart';
 import 'business_context_builder.dart';
@@ -3492,6 +3493,24 @@ class FirebaseService {
     });
   }
 
+  static Stream<List<Map<String, dynamic>>> getActiveOrdersStream() async* {
+    final eateryId = await _requireCurrentEateryId();
+    if (eateryId.isEmpty) {
+      yield const <Map<String, dynamic>>[];
+      return;
+    }
+
+    yield* _eaterySubcollection(eateryId, ordersCollection)
+        .where('status', whereIn: activeOrderStatuses)
+        .snapshots()
+        .map(
+          (snapshot) => _orderMapsFromSnapshot(snapshot)
+              .where((order) =>
+                  isActiveOrderStatus((order['status'] ?? '').toString()))
+              .toList(),
+        );
+  }
+
   static Future<Map<String, dynamic>> addItemsToPendingOrder(
     String orderId,
     List<Map<String, dynamic>> itemsToAdd, {
@@ -4168,10 +4187,19 @@ class FirebaseService {
     }
   }
 
-  static Future<void> voidOrder(
+  static Future<bool?> voidOrder(
     String orderId, {
     String reason = '',
+    int? autoVoidAfterHours,
   }) async {
+    if (autoVoidAfterHours != null &&
+        (autoVoidAfterHours < 1 || autoVoidAfterHours > 168)) {
+      throw ArgumentError.value(
+        autoVoidAfterHours,
+        'autoVoidAfterHours',
+        'Must be between 1 and 168 hours',
+      );
+    }
     try {
       await _requireStaffOrAdmin();
       final eateryId = await _requireCurrentEateryId();
@@ -4179,17 +4207,38 @@ class FirebaseService {
           _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
       final uid = _auth.currentUser?.uid ?? '';
 
-      await _runTrackedTransaction(
+      final voided = await _runTrackedTransaction<bool?>(
         'void-order',
         (tx) async {
           final orderSnap = await tx.get(orderRef);
           if (!orderSnap.exists) {
+            if (autoVoidAfterHours != null) return false;
             throw Exception('Order not found');
           }
           final data = orderSnap.data() ?? <String, dynamic>{};
           final status = (data['status'] ?? '').toString().trim().toLowerCase();
           if (!isActiveOrderStatus(status)) {
+            if (autoVoidAfterHours != null) return false;
             throw Exception('Only preparing orders can be voided');
+          }
+          if (autoVoidAfterHours != null) {
+            final settingsSnapshot = await tx.get(
+              _eaterySubcollection(eateryId, 'settings').doc('pos'),
+            );
+            final rawAfterHours =
+                settingsSnapshot.data()?['orderAutoVoidAfterHours'];
+            final storedAfterHours = rawAfterHours is num
+                ? rawAfterHours.toInt()
+                : int.tryParse((rawAfterHours ?? '').toString());
+            final effectiveAfterHours =
+                (storedAfterHours ?? autoVoidAfterHours).clamp(1, 168).toInt();
+            final createdAt = _parseOrderCreatedAt(data['createdAt']);
+            if (!OrderAutoVoidPolicy.isExpired(
+              createdAt: createdAt,
+              afterHours: effectiveAfterHours,
+            )) {
+              return null;
+            }
           }
 
           final marker = data['inventoryDeducted'];
@@ -4438,10 +4487,12 @@ class FirebaseService {
               SetOptions(merge: true),
             );
           }
+          return true;
         },
         eateryId: eateryId,
       );
-      BusinessContextBuilder.invalidate();
+      if (voided == true) BusinessContextBuilder.invalidate();
+      return voided;
     } catch (e) {
       throw Exception('Failed to void order: $e');
     }

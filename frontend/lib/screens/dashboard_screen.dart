@@ -35,6 +35,7 @@ import '../widgets/dashboard/revenue_trend_chart.dart';
 import '../widgets/dashboard/dashboard_back_handler.dart';
 import '../widgets/dashboard/animated_dashboard_stack.dart';
 import '../widgets/dashboard/sage_nav_item.dart';
+import '../widgets/order_auto_void_manager.dart';
 import 'pos_screen.dart';
 import 'orders_screen.dart';
 import 'analytics_screen.dart';
@@ -1251,8 +1252,12 @@ _globalSearchController.dispose();
     } else if (!_isAdmin && !_isApprovedStaff) {
       bodyContent = _buildPendingApprovalBody();
     } else {
-      bodyContent =
-          AnimatedDashboardStack(index: _selectedIndex, children: tabs);
+      bodyContent = Stack(
+        children: [
+          AnimatedDashboardStack(index: _selectedIndex, children: tabs),
+          const OrderAutoVoidManager(),
+        ],
+      );
     }
 
     final isNarrowSearch = MediaQuery.of(context).size.width < 520;

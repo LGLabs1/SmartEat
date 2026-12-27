@@ -311,6 +311,18 @@ class PosSettingsService {
     return PosSettings.fromMap(snap.data());
   }
 
+  static Stream<PosSettings> watch() async* {
+    final eateryId = await FirebaseService.getCurrentEateryId();
+    if (eateryId == null || eateryId.trim().isEmpty) {
+      yield const PosSettings();
+      return;
+    }
+
+    yield* _settingsRef(eateryId.trim())
+        .snapshots()
+        .map((snapshot) => PosSettings.fromMap(snapshot.data()));
+  }
+
   static Future<void> save(PosSettings settings) async {
     final eateryId = await FirebaseService.getCurrentEateryId();
     if (eateryId == null || eateryId.trim().isEmpty) {
