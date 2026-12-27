@@ -45,7 +45,7 @@ void main() {
       'gcashQrBase64': '  abc123  ',
       'defaultPosView': ' LIST ',
       'usbReceiptPrintingEnabled': false,
-      'usbPrinterApiBaseUrl': '  http://192.168.1.28:3000/api  ',
+      'usbPrinterApiBaseUrl': '  http://192.168.1.42:3000/api  ',
       'usbCounterPrinterName': '  Counter USB  ',
       'usbKitchenPrinterName': ' Kitchen USB ',
       'receiptPaperWidthMm': 58,
@@ -65,7 +65,7 @@ void main() {
     expect(settings.defaultPosView, 'list');
     expect(settings.isDefaultListView, isTrue);
     expect(settings.usbReceiptPrintingEnabled, isFalse);
-    expect(settings.usbPrinterApiBaseUrl, 'http://192.168.1.28:3000/api');
+    expect(settings.usbPrinterApiBaseUrl, 'http://192.168.1.42:3000/api');
     expect(settings.usbCounterPrinterName, 'Counter USB');
     expect(settings.usbKitchenPrinterName, 'Kitchen USB');
     expect(settings.receiptPaperWidthMm, 58);
@@ -73,6 +73,17 @@ void main() {
     expect(settings.orderAutoVoidWarningMinutes, 30);
     expect(PosSettings.fromMap({'defaultPosView': 'unknown'}).defaultPosView,
         'grid');
+  });
+
+  test('fromMap upgrades the previous default printer backend address', () {
+    final settings = PosSettings.fromMap({
+      'usbPrinterApiBaseUrl': 'http://192.168.1.28:3000/api/',
+    });
+
+    expect(
+      settings.usbPrinterApiBaseUrl,
+      'http://192.168.1.37:3000/api',
+    );
   });
 
   test('copyWith updates only the supplied fields', () {

@@ -1795,7 +1795,7 @@ class ApiService {
 
   static const String defaultPrinterApiBaseUrl = String.fromEnvironment(
     'SMARTEAT_PRINTER_API_BASE_URL',
-    defaultValue: 'http://192.168.1.28:3000/api',
+    defaultValue: 'http://192.168.1.37:3000/api',
   );
 
   static String normalizePrinterApiBaseUrl(String? value) {

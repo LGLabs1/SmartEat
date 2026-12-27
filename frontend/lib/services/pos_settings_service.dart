@@ -37,8 +37,10 @@ class PosSettings {
   static const bool defaultUsbReceiptPrintingEnabled = true;
   static const String defaultUsbPrinterApiBaseUrl = String.fromEnvironment(
     'SMARTEAT_PRINTER_API_BASE_URL',
-    defaultValue: 'http://192.168.1.28:3000/api',
+    defaultValue: 'http://192.168.1.37:3000/api',
   );
+  static const String _previousDefaultUsbPrinterApiBaseUrl =
+      'http://192.168.1.28:3000/api';
   static const String defaultUsbCounterPrinterName = 'RP30A_1';
   static const String defaultUsbKitchenPrinterName = 'RP30A_2';
   static const int defaultReceiptPaperWidthMm = 80;
@@ -204,7 +206,12 @@ class PosSettings {
 
   static String normalizeUsbPrinterApiBaseUrl(dynamic value) {
     final raw = (value ?? '').toString().trim();
-    return raw.isEmpty ? defaultUsbPrinterApiBaseUrl : raw;
+    final withoutTrailingSlash = raw.replaceFirst(RegExp(r'/+$'), '');
+    if (withoutTrailingSlash.isEmpty ||
+        withoutTrailingSlash == _previousDefaultUsbPrinterApiBaseUrl) {
+      return defaultUsbPrinterApiBaseUrl;
+    }
+    return raw;
   }
 
   PosSettings copyWith({

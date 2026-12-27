@@ -1316,7 +1316,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   keyboardType: TextInputType.url,
                   decoration: const InputDecoration(
                     labelText: 'Backend printer URL',
-                    hintText: 'http://192.168.1.28:3000/api',
+                    hintText: 'http://192.168.1.37:3000/api',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
