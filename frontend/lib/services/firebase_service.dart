@@ -2728,13 +2728,6 @@ class FirebaseService {
     return served < 0 ? 0 : served;
   }
 
-  static List<int> unpreparedOrderItemIndexes(List<dynamic> items) => [
-        for (var index = 0; index < items.length; index++)
-          if (orderItemServedQty(items[index]) <
-              orderItemQuantity(items[index]))
-            index,
-      ];
-
   static bool areOrderItemsPrepared(List<dynamic>? items) {
     if (items == null || items.isEmpty) return false;
     return items.every(
@@ -4854,37 +4847,6 @@ class FirebaseService {
     }
   }
 
-  /// Pending orders created before today — the ones that were opened on an
-  /// earlier day and never completed.
-  ///
-  /// Queries only on the `createdAt` range and filters `status` on the client, so
-  /// it runs on the single-field index. Filtering `status` in the query instead
-  /// would need a composite index that does not exist yet.
-  static Future<List<Map<String, dynamic>>> getIncompleteOrders({
-    int limit = 200,
-  }) async {
-    try {
-      final eateryId = await _requireCurrentEateryId();
-      final now = DateTime.now();
-      final cutoff = todayOrdersCutoff(now);
-
-      final snap = await _withRetry(
-        () => _eaterySubcollection(eateryId, ordersCollection)
-            .where('createdAt', isLessThan: Timestamp.fromDate(cutoff))
-            .orderBy('createdAt', descending: true)
-            .limit(limit)
-            .get(),
-      );
-
-      return snap.docs
-          .map((doc) => orderMapFromData(doc.id, doc.data()))
-          .where((o) => isActiveOrderStatus((o['status'] ?? '').toString()))
-          .toList();
-    } catch (e) {
-      throw Exception('Failed to fetch incomplete orders: $e');
-    }
-  }
-
   /// Orders created strictly before today, newest first.
   ///
   /// Uses a range query with an explicit [limit] rather than [getOrders], which
@@ -4986,35 +4948,6 @@ class FirebaseService {
         if (!createdAt.isBefore(startOfDay)) return true;
         return isActiveOrderStatus((order['status'] ?? '').toString());
       }).toList();
-    });
-  }
-
-  static Stream<List<Map<String, dynamic>>> getIncompleteOrdersStream({
-    int limit = 200,
-  }) async* {
-    final eateryId = await _requireCurrentEateryId();
-    if (eateryId.isEmpty || limit <= 0) {
-      yield const <Map<String, dynamic>>[];
-      return;
-    }
-
-    final now = DateTime.now();
-    final cutoff = todayOrdersCutoff(now);
-
-    yield* _eaterySubcollection(eateryId, ordersCollection)
-        .where(
-          'createdAt',
-          isLessThan: Timestamp.fromDate(cutoff),
-        )
-        .orderBy('createdAt', descending: true)
-        .limit(limit)
-        .snapshots()
-        .map((snapshot) {
-      return _orderMapsFromSnapshot(snapshot)
-          .where((order) => isActiveOrderStatus(
-                (order['status'] ?? '').toString(),
-              ))
-          .toList();
     });
   }
 

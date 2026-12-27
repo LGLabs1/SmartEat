@@ -54,7 +54,6 @@ class _OrdersScreenState extends State<OrdersScreen>
     with SingleTickerProviderStateMixin {
   Stream<List<Map<String, dynamic>>>? _ordersStream;
   StreamSubscription<List<Map<String, dynamic>>>? _tableLocksSubscription;
-  StreamSubscription<List<Map<String, dynamic>>>? _incompleteOrdersSubscription;
   Timer? _waitTicker;
   DateTime? _ordersStreamDate;
   bool _isRefreshingToday = false;
@@ -81,13 +80,6 @@ class _OrdersScreenState extends State<OrdersScreen>
   String? _historyError;
   List<Map<String, dynamic>> _history = const [];
   String? _historyDateFilter;
-
-  // Older active orders remain actionable until auto-voided.
-  bool _loadingIncomplete = false;
-  String? _incompleteError;
-  List<Map<String, dynamic>> _incomplete = const [];
-  String _completingOrderId = '';
-  bool _completingAll = false;
 
   Object? _inlineError;
   String? _inlineErrorContext;
@@ -190,6 +182,13 @@ class _OrdersScreenState extends State<OrdersScreen>
     );
   }
 
+  void _requireCompletedOrderResponse(Map<String, dynamic> response) {
+    final result = response['data'];
+    if (result is! Map || result['status'] != 'completed') {
+      throw StateError('Order completion did not update the order status.');
+    }
+  }
+
   Widget _buildInlineErrorBanner() {
     final error = _inlineError;
     if (error == null) return const SizedBox.shrink();
@@ -238,7 +237,6 @@ class _OrdersScreenState extends State<OrdersScreen>
     _initOrdersStream();
     _initTableLocksStream();
     _loadTableSettings();
-    if (widget.isAdmin) _initIncompleteOrdersStream();
     _syncBackHandler();
   }
 
@@ -256,7 +254,6 @@ class _OrdersScreenState extends State<OrdersScreen>
     _mergePulseController.dispose();
     _waitTicker?.cancel();
     _tableLocksSubscription?.cancel();
-    _incompleteOrdersSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -300,177 +297,6 @@ class _OrdersScreenState extends State<OrdersScreen>
     } catch (_) {
       if (mounted) setState(() => _loadingTableSettings = false);
     }
-  }
-
-  Future<void> _loadIncomplete() async {
-    if (mounted) {
-      setState(() {
-        _loadingIncomplete = true;
-        _incompleteError = null;
-      });
-    }
-    try {
-      final orders = await FirebaseService.getIncompleteOrders();
-      if (!mounted) return;
-      setState(() {
-        _incomplete = orders;
-        _loadingIncomplete = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _incompleteError = e.toString();
-        _loadingIncomplete = false;
-      });
-    }
-  }
-
-  void _initIncompleteOrdersStream() {
-    _loadingIncomplete = true;
-    _incompleteOrdersSubscription?.cancel();
-    _incompleteOrdersSubscription =
-        FirebaseService.getIncompleteOrdersStream().listen(
-      (orders) {
-        if (!mounted) return;
-        setState(() {
-          _incomplete = orders;
-          _incompleteError = null;
-          _loadingIncomplete = false;
-        });
-      },
-      onError: (Object error) {
-        if (!mounted) return;
-        setState(() {
-          _incompleteError = error.toString();
-          _loadingIncomplete = false;
-        });
-      },
-    );
-  }
-
-  Future<void> _markOrderItemsPrepared(Map<String, dynamic> order) async {
-    final orderId = (order['id'] ?? '').toString().trim();
-    final items = order['items'] as List<dynamic>? ?? const [];
-    final indexes = FirebaseService.unpreparedOrderItemIndexes(items);
-    if (orderId.isNotEmpty && indexes.isNotEmpty) {
-      await ApiService.setOrderItemsPrepared(
-        orderId,
-        indexes,
-        prepared: true,
-      );
-    }
-  }
-
-  void _requireCompletedOrderResponse(Map<String, dynamic> response) {
-    final result = response['data'];
-    if (result is! Map || result['status'] != 'completed') {
-      throw StateError('Order completion did not update the order status.');
-    }
-  }
-
-  Future<void> _completeIncomplete(String orderId) async {
-    if (orderId.isEmpty) return;
-    final order = _incomplete.firstWhere(
-      (candidate) => (candidate['id'] ?? '').toString() == orderId,
-      orElse: () => const <String, dynamic>{},
-    );
-    if (order.isNotEmpty &&
-        OrderAutoVoidPolicy.isExpired(
-          createdAt: _createdAtOf(order),
-          afterHours: _tableSettings.orderAutoVoidAfterHours,
-        )) {
-      _showInlineError(
-        'This order has reached its automatic void time and cannot be completed.',
-        operationContext: 'order',
-      );
-      return;
-    }
-    setState(() => _completingOrderId = orderId);
-    try {
-      if (order.isNotEmpty) await _markOrderItemsPrepared(order);
-      final response = await ApiService.completeOrder(orderId);
-      _requireCompletedOrderResponse(response);
-      await SoundService.playOrderCompleted();
-      if (!mounted) return;
-      await _loadIncomplete();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Order completed. Stocks updated.')),
-      );
-    } catch (e) {
-      _showInlineError(
-        e,
-        operationContext: 'order',
-        onRetry: () => _completeIncomplete(orderId),
-      );
-    } finally {
-      if (mounted) setState(() => _completingOrderId = '');
-    }
-  }
-
-  Future<void> _completeAllIncomplete() async {
-    if (_incomplete.isEmpty) return;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Complete All Incomplete Orders'),
-        content: Text(
-          'Are you sure you want to complete all ${_incomplete.length} incomplete orders?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.sageSuccess,
-              foregroundColor: AppTheme.sageNavy,
-            ),
-            child: const Text('Complete All'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _completingAll = true);
-    int completed = 0;
-    int failed = 0;
-    for (final order in _incomplete) {
-      final id = (order['id'] ?? '').toString();
-      if (id.isEmpty) continue;
-      if (OrderAutoVoidPolicy.isExpired(
-        createdAt: _createdAtOf(order),
-        afterHours: _tableSettings.orderAutoVoidAfterHours,
-      )) {
-        failed++;
-        continue;
-      }
-      try {
-        await _markOrderItemsPrepared(order);
-        final response = await ApiService.completeOrder(id);
-        _requireCompletedOrderResponse(response);
-        completed++;
-      } catch (_) {
-        failed++;
-      }
-    }
-
-    if (!mounted) return;
-    setState(() => _completingAll = false);
-    await _loadIncomplete();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Completed $completed incomplete orders'
-          '${failed > 0 ? ', $failed failed' : ''}. Stocks updated.',
-        ),
-      ),
-    );
   }
 
   /// Mints a fresh today-orders stream.
@@ -554,8 +380,6 @@ class _OrdersScreenState extends State<OrdersScreen>
                 _buildInlineErrorBanner(),
                 _buildViewSwitch(),
                 const SizedBox(height: 16),
-                _buildIncompleteSection(),
-                const SizedBox(height: 16),
                 if (_loadingHistory && !_hasLoadedHistory)
                   const Padding(
                     padding: EdgeInsets.only(bottom: 8),
@@ -623,12 +447,6 @@ class _OrdersScreenState extends State<OrdersScreen>
                     _buildFilterBar(orders),
                     const SizedBox(height: 16),
                     _buildOrdersList(orders),
-                  ],
-                  // Incomplete orders live here rather than on the admin home
-                  // dashboard, so all order work is on one page.
-                  if (widget.isAdmin) ...[
-                    const SizedBox(height: 16),
-                    _buildIncompleteSection(),
                   ],
                 ],
               ),
@@ -1594,101 +1412,6 @@ class _OrdersScreenState extends State<OrdersScreen>
     );
   }
 
-  Widget _buildIncompleteSection() {
-    if (_loadingIncomplete && _incomplete.isEmpty) {
-      return const SectionCard(
-        title: 'Incomplete Orders',
-        icon: Icons.pending_actions_outlined,
-        iconColor: Colors.red,
-        child: SizedBox(height: 220, child: SkeletonOrders(compact: true)),
-      );
-    }
-
-    if (_incompleteError != null && _incomplete.isEmpty) {
-      return SectionCard(
-        title: 'Incomplete Orders',
-        icon: Icons.pending_actions_outlined,
-        iconColor: Theme.of(context).colorScheme.error,
-        child: Column(
-          children: [
-            EmptyState(
-              icon: Icons.cloud_off,
-              title: 'Could not load incomplete orders',
-              subtitle:
-                  "We couldn't load these orders right now. Please try again.",
-            ),
-            const SizedBox(height: 8),
-            OutlinedButton.icon(
-              onPressed: _loadIncomplete,
-              icon: const Icon(Icons.refresh),
-              label: const Text('Retry'),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return SectionCard(
-      title: 'Incomplete Orders',
-      icon: Icons.pending_actions_outlined,
-      iconColor: Colors.red,
-      badge: _incomplete.isEmpty ? null : '${_incomplete.length}',
-      action: (_incomplete.isEmpty || _completingAll)
-          ? (_completingAll
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : null)
-          : TextButton.icon(
-              onPressed: _completeAllIncomplete,
-              icon: const Icon(Icons.done_all, size: 18),
-              label: const Text('Complete All'),
-              style: TextButton.styleFrom(
-                foregroundColor: AppTheme.sageSuccess,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-            ),
-      child: _incomplete.isEmpty
-          ? const EmptyState(
-              icon: Icons.check_circle_outline,
-              title: 'No incomplete orders',
-              subtitle:
-                  'Orders opened on an earlier day that are still pending will appear here.',
-            )
-          : Column(
-              children: [
-                Text(
-                  'Orders from previous days that still need completion:',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                for (final order in _incomplete)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _OrderRow(
-                      order: order,
-                      showDate: true,
-                      showCreator: true,
-                      autoVoidAfterHours:
-                          _tableSettings.orderAutoVoidAfterHours,
-                      autoVoidWarningMinutes:
-                          _tableSettings.orderAutoVoidWarningMinutes,
-                      isCompleting: _completingOrderId == (order['id'] ?? ''),
-                      onTap: () => _showOrderDetails(order),
-                      onComplete: () =>
-                          _completeIncomplete((order['id'] ?? '').toString()),
-                    ),
-                  ),
-              ],
-            ),
-    );
-  }
-
   Widget _buildHistoryRangeBar() {
     final dateKeys = OrderHistoryDates.availableKeys(
       _history.map(_createdAtOf),
@@ -2348,10 +2071,6 @@ class _OrdersScreenState extends State<OrdersScreen>
                     'paymentStatus': paymentDetails.paymentStatus,
                   };
                 }).toList();
-                _incomplete = _incomplete
-                    .where((cachedOrder) =>
-                        (cachedOrder['id'] ?? '').toString() != id)
-                    .toList();
               });
               Navigator.of(dialogContext).pop();
               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -3228,8 +2947,6 @@ class _OrderRow extends StatefulWidget {
     this.autoVoidAfterHours = PosSettings.defaultOrderAutoVoidAfterHours,
     this.autoVoidWarningMinutes =
         PosSettings.defaultOrderAutoVoidWarningMinutes,
-    this.isCompleting = false,
-    this.onComplete,
   });
 
   final Map<String, dynamic> order;
@@ -3238,8 +2955,6 @@ class _OrderRow extends StatefulWidget {
   final bool showCreator;
   final int autoVoidAfterHours;
   final int autoVoidWarningMinutes;
-  final bool isCompleting;
-  final VoidCallback? onComplete;
 
   @override
   State<_OrderRow> createState() => _OrderRowState();
@@ -3257,15 +2972,6 @@ class _OrderRowState extends State<_OrderRow>
           createdAt: _createdAtOf(widget.order),
           afterHours: widget.autoVoidAfterHours,
           warningMinutes: widget.autoVoidWarningMinutes,
-        );
-  }
-
-  bool get _expired {
-    final status = (widget.order['status'] ?? '').toString().toLowerCase();
-    return FirebaseService.isActiveOrderStatus(status) &&
-        OrderAutoVoidPolicy.isExpired(
-          createdAt: _createdAtOf(widget.order),
-          afterHours: widget.autoVoidAfterHours,
         );
   }
 
@@ -3444,26 +3150,6 @@ class _OrderRowState extends State<_OrderRow>
                             ),
                           ),
                         ),
-                        if (widget.onComplete != null)
-                          IconButton(
-                            tooltip: 'Complete incomplete order',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: widget.isCompleting || _expired
-                                ? null
-                                : widget.onComplete,
-                            icon: widget.isCompleting
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(
-                                    Icons.check_circle_outline,
-                                    color: AppTheme.sageSuccess,
-                                  ),
-                          ),
                       ],
                     ),
                   ],

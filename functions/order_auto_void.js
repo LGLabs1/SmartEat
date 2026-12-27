@@ -82,6 +82,8 @@ async function voidExpiredOrder({
   orderId,
   now,
   autoVoidAfterHours,
+  createdBefore,
+  voidReason,
 }) {
   return firestore.runTransaction(async (transaction) => {
     const orderSnapshot = await transaction.get(orderRef);
@@ -90,7 +92,14 @@ async function voidExpiredOrder({
     const order = orderSnapshot.data() || {};
     const status = String(order.status || '').trim().toLowerCase();
     if (!ACTIVE_ORDER_STATUSES.includes(status)) return false;
-    if (!isAutoVoidDue(order.createdAt, now, autoVoidAfterHours)) return false;
+    const createdAt = toDate(order.createdAt);
+    if (
+      createdBefore
+        ? createdAt == null || createdAt >= createdBefore
+        : !isAutoVoidDue(createdAt, now, autoVoidAfterHours)
+    ) {
+      return false;
+    }
 
     const tableNumber = normalizeTableNumber(order.tableNumber);
     const tableLockRef = tableNumber == null
@@ -266,7 +275,8 @@ async function voidExpiredOrder({
       orderRef,
       {
         status: 'voided',
-        voidReason: `Automatically voided after ${autoVoidAfterHours} hours.`,
+        voidReason:
+          voidReason || `Automatically voided after ${autoVoidAfterHours} hours.`,
         voidedAt: nowTimestamp,
         voidedBy: 'system:auto-void',
         inventoryDeducted: false,
@@ -311,6 +321,62 @@ async function voidExpiredOrder({
 
     return true;
   });
+}
+
+async function runVoidOrdersCreatedBefore({
+  firestore,
+  FieldValue,
+  createdBefore,
+  now = new Date(),
+  reason = 'Pre-existing incomplete order cleanup.',
+}) {
+  const cutoff = toDate(createdBefore);
+  if (!cutoff) {
+    throw new TypeError('createdBefore must be a valid date.');
+  }
+
+  const eateries = await firestore.collection('eateries').get();
+  let scanned = 0;
+  let voided = 0;
+  let failures = 0;
+
+  for (const eaterySnapshot of eateries.docs) {
+    const eateryRef = eaterySnapshot.ref;
+    const orders = await eateryRef
+      .collection('orders')
+      .where('status', 'in', ACTIVE_ORDER_STATUSES)
+      .get();
+
+    for (const orderSnapshot of orders.docs) {
+      scanned++;
+      const createdAt = toDate(orderSnapshot.data()?.createdAt);
+      if (!createdAt || createdAt >= cutoff) continue;
+      try {
+        if (
+          await voidExpiredOrder({
+            firestore,
+            FieldValue,
+            orderRef: orderSnapshot.ref,
+            eateryRef,
+            orderId: orderSnapshot.id,
+            now,
+            createdBefore: cutoff,
+            voidReason: reason,
+          })
+        ) {
+          voided++;
+        }
+      } catch (error) {
+        failures++;
+        console.error(
+          `[order-cleanup] Failed to void ${eaterySnapshot.id}/${orderSnapshot.id}:`,
+          error
+        );
+      }
+    }
+  }
+
+  return { scanned, voided, failures };
 }
 
 async function runAutoVoidExpiredOrders({
@@ -379,5 +445,6 @@ module.exports = {
   autoVoidAt,
   isAutoVoidDue,
   normalizeAutoVoidSettings,
+  runVoidOrdersCreatedBefore,
   runAutoVoidExpiredOrders,
 };

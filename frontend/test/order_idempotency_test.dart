@@ -21,17 +21,6 @@ void main() {
     );
   });
 
-  test('expired-order completion marks only unprepared items first', () {
-    expect(
-      FirebaseService.unpreparedOrderItemIndexes([
-        {'quantity': 2, 'servedQty': 1},
-        {'quantity': 1, 'servedQty': 1},
-        {'quantity': 3},
-      ]),
-      [0, 2],
-    );
-  });
-
   test('auto-void policy warns during its configured final window', () {
     final createdAt = DateTime(2026, 12, 27, 0);
     final warningStart = DateTime(2026, 12, 27, 23);

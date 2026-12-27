@@ -5,6 +5,7 @@ const {
   autoVoidAt,
   isAutoVoidDue,
   normalizeAutoVoidSettings,
+  runVoidOrdersCreatedBefore,
   runAutoVoidExpiredOrders,
 } = require('../order_auto_void');
 
@@ -209,4 +210,56 @@ test('auto-void restores deducted stock and frees its table lock', async () => {
     firestore.data('eateries/eatery-1/table_locks/4').status,
     'awaiting_clear'
   );
+});
+
+test('cleanup voids only pre-cutoff active orders across all eateries', async () => {
+  const now = new Date('2026-12-27T01:00:00.000Z');
+  const cutoff = new Date('2026-12-26T16:00:00.000Z');
+  const firestore = createMemoryFirestore({
+    'eateries/eatery-1': {},
+    'eateries/eatery-1/orders/old-1': {
+      status: 'preparing',
+      createdAt: new Date('2026-12-25T23:00:00.000Z'),
+      inventoryDeducted: false,
+      inventoryDeductions: [],
+      inventoryPerServing: {},
+      items: [],
+    },
+    'eateries/eatery-1/orders/cutoff-order': {
+      status: 'pending',
+      createdAt: cutoff,
+      inventoryDeducted: false,
+      inventoryDeductions: [],
+      inventoryPerServing: {},
+      items: [],
+    },
+    'eateries/eatery-2': {},
+    'eateries/eatery-2/orders/old-2': {
+      status: 'cooking',
+      createdAt: new Date('2026-12-25T12:00:00.000Z'),
+      inventoryDeducted: false,
+      inventoryDeductions: [],
+      inventoryPerServing: {},
+      items: [],
+    },
+  });
+  const fieldValue = {
+    serverTimestamp: () => now,
+    arrayUnion: (...values) => values,
+  };
+
+  const result = await runVoidOrdersCreatedBefore({
+    firestore,
+    FieldValue: fieldValue,
+    createdBefore: cutoff,
+    now,
+  });
+
+  assert.deepEqual(result, { scanned: 3, voided: 2, failures: 0 });
+  assert.equal(firestore.data('eateries/eatery-1/orders/old-1').status, 'voided');
+  assert.equal(
+    firestore.data('eateries/eatery-1/orders/cutoff-order').status,
+    'pending'
+  );
+  assert.equal(firestore.data('eateries/eatery-2/orders/old-2').status, 'voided');
 });

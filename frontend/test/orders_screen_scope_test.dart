@@ -14,4 +14,14 @@ void main() {
     await tester.pump();
     expect(find.text('History'), findsNothing);
   });
+
+  testWidgets('incomplete orders section is not shown for admins',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(body: OrdersScreen(isAdmin: true)),
+    ));
+    await tester.pump();
+
+    expect(find.text('Incomplete Orders'), findsNothing);
+  });
 }
