@@ -7,7 +7,7 @@ class AppDownloads {
   AppDownloads._();
 
   static const String androidApk =
-      'https://github.com/LGLabs1/SmartEat/releases/download/v1.0.21/smarteat-android-1.0.21.apk';
+      'https://github.com/LGLabs1/SmartEat/releases/download/v1.0.22/smarteat-android-1.0.22.apk';
 
   static const String windowsZip =
       'https://github.com/LGLabs1/SmartEat/releases/download/v1.0.17/smarteat-windows-1.0.17.zip';

@@ -1,8 +1,77 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smarteat/services/api_service.dart';
 import 'package:smarteat/services/firebase_service.dart';
+import 'package:smarteat/utils/order_auto_void.dart';
 
 void main() {
+  test('Firestore document id overrides a legacy order id field', () {
+    final order = FirebaseService.orderMapFromData(
+      'firestore-order-id',
+      const {'id': 'legacy-order-id', 'status': 'preparing'},
+    );
+
+    expect(order['id'], 'firestore-order-id');
+    expect(order['status'], 'preparing');
+  });
+
+  test('today order window keeps previous-day orders actionable all day', () {
+    expect(
+      FirebaseService.todayOrdersCutoff(DateTime(2026, 12, 27, 23, 55)),
+      DateTime(2026, 12, 26),
+    );
+  });
+
+  test('expired-order completion marks only unprepared items first', () {
+    expect(
+      FirebaseService.unpreparedOrderItemIndexes([
+        {'quantity': 2, 'servedQty': 1},
+        {'quantity': 1, 'servedQty': 1},
+        {'quantity': 3},
+      ]),
+      [0, 2],
+    );
+  });
+
+  test('auto-void policy warns during its configured final window', () {
+    final createdAt = DateTime(2026, 12, 27, 0);
+    final warningStart = DateTime(2026, 12, 27, 23);
+    final deadline = DateTime(2026, 12, 28, 0);
+
+    expect(
+      OrderAutoVoidPolicy.isNearDeadline(
+        createdAt: createdAt,
+        afterHours: 24,
+        warningMinutes: 60,
+        now: warningStart.subtract(const Duration(seconds: 1)),
+      ),
+      isFalse,
+    );
+    expect(
+      OrderAutoVoidPolicy.isNearDeadline(
+        createdAt: createdAt,
+        afterHours: 24,
+        warningMinutes: 60,
+        now: warningStart,
+      ),
+      isTrue,
+    );
+    expect(
+      OrderAutoVoidPolicy.remainingText(
+        deadline,
+        now: deadline.subtract(const Duration(minutes: 2, seconds: 3)),
+      ),
+      '2m 3s',
+    );
+    expect(
+      OrderAutoVoidPolicy.isExpired(
+        createdAt: createdAt,
+        afterHours: 24,
+        now: deadline,
+      ),
+      isTrue,
+    );
+  });
+
   group('createOrder idempotency', () {
     test('duplicate document returns the existing order without deducting', () {
       final decision = planCreateOrderIdempotency(

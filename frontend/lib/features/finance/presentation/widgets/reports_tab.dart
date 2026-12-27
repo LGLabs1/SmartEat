@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../services/receipt_printer_service.dart';
 import '../../../../services/report_pdf_service.dart';
 import '../../../../theme.dart';
+import '../../../../widgets/report_printer_picker.dart';
 import '../../../../widgets/dashboard/empty_state.dart';
 import '../../../../widgets/dashboard/section_card.dart';
 import '../../../../widgets/period/period_navigator.dart';
@@ -72,12 +73,16 @@ class _FinanceReportsTabState extends State<FinanceReportsTab> {
     return lines;
   }
 
-  Future<void> _printBluetoothReport(List<ReportPdfSection> sections) async {
+  Future<void> _printReport(List<ReportPdfSection> sections) async {
+    final role = await ReportPrinterPicker.choose(context);
+    if (!mounted || role == null) return;
+
     final result = await ReceiptPrinterService.printDocument(
       title: 'Financial Report',
       subtitle: _periodLabel,
       lines: _printerLines(sections),
       footer: 'SmartEat Financial Reports',
+      role: role,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -411,10 +416,10 @@ class _FinanceReportsTabState extends State<FinanceReportsTab> {
         Row(children: [
           Expanded(
             child: OutlinedButton.icon(
-              key: const Key('finance-bluetooth-print-button'),
-              onPressed: () => _printBluetoothReport(reportSections),
+              key: const Key('finance-thermal-print-button'),
+              onPressed: () => _printReport(reportSections),
               icon: const Icon(Icons.print_outlined),
-              label: const Text('Print PDF via Bluetooth printer'),
+              label: const Text('Print via thermal printer'),
             ),
           ),
           const SizedBox(width: 12),

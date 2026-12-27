@@ -1518,11 +1518,7 @@ class FirebaseService {
       if (!doc.exists) {
         throw Exception('Order not found');
       }
-      final data = doc.data() ?? <String, dynamic>{};
-      return {
-        'id': doc.id,
-        ...data,
-      };
+      return orderMapFromData(doc.id, doc.data() ?? <String, dynamic>{});
     } catch (e) {
       throw Exception('Failed to fetch order: $e');
     }
@@ -2732,6 +2728,13 @@ class FirebaseService {
     return served < 0 ? 0 : served;
   }
 
+  static List<int> unpreparedOrderItemIndexes(List<dynamic> items) => [
+        for (var index = 0; index < items.length; index++)
+          if (orderItemServedQty(items[index]) <
+              orderItemQuantity(items[index]))
+            index,
+      ];
+
   static bool areOrderItemsPrepared(List<dynamic>? items) {
     if (items == null || items.isEmpty) return false;
     return items.every(
@@ -2906,7 +2909,8 @@ class FirebaseService {
           ? await _loadInventoryForDeduction(eateryId)
           : const <Map<String, dynamic>>[];
 
-      final requestedTable = normalizeOrderTableNumber(orderData['tableNumber']);
+      final requestedTable =
+          normalizeOrderTableNumber(orderData['tableNumber']);
 
       final transactionResult = await _runTrackedTransaction(
         'create-order',
@@ -2918,8 +2922,10 @@ class FirebaseService {
           DocumentSnapshot<Map<String, dynamic>>? tableLockSnap;
           if (tableLockRef != null) {
             tableLockSnap = await tx.get(tableLockRef);
-            final initialLock = tableLockSnap.data() ?? const <String, dynamic>{};
-            if (tableLockSnap.exists && tableSessionStatus(initialLock) == 'merged') {
+            final initialLock =
+                tableLockSnap.data() ?? const <String, dynamic>{};
+            if (tableLockSnap.exists &&
+                tableSessionStatus(initialLock) == 'merged') {
               final anchor = mergedIntoTableNumber(initialLock) ?? tableNumber;
               if (anchor == null) {
                 throw Exception(
@@ -2987,11 +2993,13 @@ class FirebaseService {
           tx.set(docRef, orderFields);
           if (tableLockRef != null && tableNumber != null) {
             final lockData = tableLockSnap?.data() ?? const <String, dynamic>{};
-            final existingActive = (lockData['activeOrderId'] ?? '').toString().trim();
-            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
-                .map((e) => e.toString().trim())
-                .where((e) => e.isNotEmpty)
-                .toSet();
+            final existingActive =
+                (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds =
+                ((lockData['activeOrderIds'] as List?) ?? const [])
+                    .map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toSet();
             if (existingActive.isNotEmpty) existingIds.add(existingActive);
             if (isCompleted) {
               existingIds.remove(docRef.id);
@@ -2999,7 +3007,8 @@ class FirebaseService {
               existingIds.add(docRef.id);
             }
             final nextActiveIds = existingIds.toList();
-            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            final nextActiveId =
+                nextActiveIds.isEmpty ? '' : nextActiveIds.last;
             tx.set(
               tableLockRef,
               {
@@ -3010,8 +3019,10 @@ class FirebaseService {
                 'activeOrderIds': nextActiveIds,
                 'currentOrderId': docRef.id,
                 'orderIds': FieldValue.arrayUnion([docRef.id]),
-                'occupiedBy': (lockData['occupiedBy'] ?? createdByUid).toString(),
-                'occupiedByName': (lockData['occupiedByName'] ?? createdByName).toString(),
+                'occupiedBy':
+                    (lockData['occupiedBy'] ?? createdByUid).toString(),
+                'occupiedByName':
+                    (lockData['occupiedByName'] ?? createdByName).toString(),
                 'lastOrderStatus': isCompleted ? 'completed' : orderStatus,
                 'lastOrderTotal': totalAmount,
                 'updatedBy': createdByUid,
@@ -3144,7 +3155,9 @@ class FirebaseService {
             .where(FieldPath.documentId, whereIn: chunk)
             .get(),
       );
-      orders.addAll(snap.docs.map((doc) => {'id': doc.id, ...doc.data()}));
+      orders.addAll(
+        snap.docs.map((doc) => orderMapFromData(doc.id, doc.data())),
+      );
     }
     return orders;
   }
@@ -3269,7 +3282,8 @@ class FirebaseService {
     for (final t in memberTables) {
       final n = normalizeOrderTableNumber(t);
       if (n == null) throw Exception('Invalid table number');
-      if (n == anchor) throw Exception('Anchor table cannot be merged into itself');
+      if (n == anchor)
+        throw Exception('Anchor table cannot be merged into itself');
       members.add(n);
     }
     if (members.isEmpty) throw Exception('Select at least one table to merge');
@@ -3284,7 +3298,8 @@ class FirebaseService {
     final uid = _auth.currentUser?.uid ?? '';
     final createdByName = [
       (viewerProfile['name'] ?? '').toString().trim(),
-      '${(viewerProfile['firstName'] ?? '').toString().trim()} ${(viewerProfile['lastName'] ?? '').toString().trim()}'.trim(),
+      '${(viewerProfile['firstName'] ?? '').toString().trim()} ${(viewerProfile['lastName'] ?? '').toString().trim()}'
+          .trim(),
       (viewerProfile['displayName'] ?? '').toString().trim(),
       (viewerProfile['email'] ?? '').toString().trim(),
     ].firstWhere((v) => v.isNotEmpty, orElse: () => 'Unknown');
@@ -3307,7 +3322,8 @@ class FirebaseService {
         }
 
         if (anchorSnap.exists && isMergedTableLock(anchorLock)) {
-          throw Exception('Table $anchor is already part of a merged group. Clear it first.');
+          throw Exception(
+              'Table $anchor is already part of a merged group. Clear it first.');
         }
 
         for (final m in members) {
@@ -3341,15 +3357,18 @@ class FirebaseService {
           }
         }
 
-        final existingActive = (anchorLock['activeOrderId'] ?? '').toString().trim();
-        final existingIds = ((anchorLock['activeOrderIds'] as List?) ?? const [])
-            .map((e) => e.toString().trim())
-            .where((e) => e.isNotEmpty)
-            .toSet();
+        final existingActive =
+            (anchorLock['activeOrderId'] ?? '').toString().trim();
+        final existingIds =
+            ((anchorLock['activeOrderIds'] as List?) ?? const [])
+                .map((e) => e.toString().trim())
+                .where((e) => e.isNotEmpty)
+                .toSet();
         if (existingActive.isNotEmpty) existingIds.add(existingActive);
         final nextActiveIds = existingIds.toList();
         final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
-        final anchorStatus = nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied';
+        final anchorStatus =
+            nextActiveId.isEmpty ? 'awaiting_clear' : 'occupied';
 
         tx.set(
           _tableLockRef(eateryId, anchor),
@@ -3362,9 +3381,13 @@ class FirebaseService {
             'currentOrderId': (anchorLock['currentOrderId'] ?? '').toString(),
             'orderIds': (anchorLock['orderIds'] as List?) ?? const <String>[],
             'occupiedBy': (anchorLock['occupiedBy'] ?? uid).toString(),
-            'occupiedByName': (anchorLock['occupiedByName'] ?? createdByName).toString(),
-            'lastOrderStatus': (anchorLock['lastOrderStatus'] ?? (anchorStatus == 'occupied' ? 'preparing' : 'merged')).toString(),
-            'lastOrderTotal': (anchorLock['lastOrderTotal'] as num?)?.toDouble() ?? 0.0,
+            'occupiedByName':
+                (anchorLock['occupiedByName'] ?? createdByName).toString(),
+            'lastOrderStatus': (anchorLock['lastOrderStatus'] ??
+                    (anchorStatus == 'occupied' ? 'preparing' : 'merged'))
+                .toString(),
+            'lastOrderTotal':
+                (anchorLock['lastOrderTotal'] as num?)?.toDouble() ?? 0.0,
             'updatedBy': uid,
             'updatedAt': FieldValue.serverTimestamp(),
             if (!anchorSnap.exists) 'occupiedAt': FieldValue.serverTimestamp(),
@@ -3422,11 +3445,7 @@ class FirebaseService {
       );
 
       final orders = querySnapshot.docs
-          .map((doc) {
-            final Map<String, dynamic> result = {'id': doc.id};
-            result.addAll(doc.data());
-            return result;
-          })
+          .map((doc) => orderMapFromData(doc.id, doc.data()))
           .where((o) => isActiveOrderStatus((o['status'] ?? '').toString()))
           .toList();
 
@@ -3883,15 +3902,18 @@ class FirebaseService {
               return;
             }
             final lockData = tableLockSnap.data() ?? const <String, dynamic>{};
-            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
-            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
-                .map((e) => e.toString().trim())
-                .where((e) => e.isNotEmpty)
-                .toSet();
+            final activeOrderId =
+                (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds =
+                ((lockData['activeOrderIds'] as List?) ?? const [])
+                    .map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toSet();
             if (activeOrderId.isNotEmpty) existingIds.add(activeOrderId);
             existingIds.remove(orderId);
             final nextActiveIds = existingIds.toList();
-            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            final nextActiveId =
+                nextActiveIds.isEmpty ? '' : nextActiveIds.last;
             tx.set(
               tableLockRef,
               {
@@ -4089,9 +4111,11 @@ class FirebaseService {
             lockSnap = await tx.get(tableLockRef);
             final lockData = lockSnap.data() ?? const <String, dynamic>{};
             final candidateIds = <String>{};
-            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
+            final activeOrderId =
+                (lockData['activeOrderId'] ?? '').toString().trim();
             if (activeOrderId.isNotEmpty) candidateIds.add(activeOrderId);
-            for (final raw in ((lockData['activeOrderIds'] as List?) ?? const [])) {
+            for (final raw
+                in ((lockData['activeOrderIds'] as List?) ?? const [])) {
               final id = raw.toString().trim();
               if (id.isNotEmpty) candidateIds.add(id);
             }
@@ -4119,7 +4143,8 @@ class FirebaseService {
               SetOptions(merge: true));
 
           if (tableLockRef != null && tableNumber != null) {
-            final nextActiveIds = <String>{...existingActiveIds, orderId}.toList();
+            final nextActiveIds =
+                <String>{...existingActiveIds, orderId}.toList();
             tx.set(
               tableLockRef,
               {
@@ -4159,37 +4184,36 @@ class FirebaseService {
       final eateryId = await _requireCurrentEateryId();
       final orderRef =
           _eaterySubcollection(eateryId, ordersCollection).doc(orderId);
-      final snap = await orderRef.get();
-      if (!snap.exists) {
-        throw Exception('Order not found');
-      }
-      final data = snap.data() ?? <String, dynamic>{};
-
-      final status = (data['status'] ?? '').toString().trim().toLowerCase();
-      if (!isActiveOrderStatus(status)) {
-        throw Exception('Only preparing orders can be voided');
-      }
-
       final uid = _auth.currentUser?.uid ?? '';
-      final marker = data['inventoryDeducted'];
-      final rawSnapshot = data['inventoryDeductions'];
-      final snapshot = rawSnapshot is List
-          ? rawSnapshot
-              .whereType<Map>()
-              .map((line) => Map<String, dynamic>.from(line))
-              .where((line) =>
-                  (line['inventoryItemId'] ?? '').toString().isNotEmpty)
-              .toList()
-          : <Map<String, dynamic>>[];
-      final shouldRestore = snapshot.isNotEmpty || marker != false;
-
-      final tableNumber = normalizeOrderTableNumber(data['tableNumber']);
-      final tableLockRef =
-          tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
 
       await _runTrackedTransaction(
         'void-order',
         (tx) async {
+          final orderSnap = await tx.get(orderRef);
+          if (!orderSnap.exists) {
+            throw Exception('Order not found');
+          }
+          final data = orderSnap.data() ?? <String, dynamic>{};
+          final status = (data['status'] ?? '').toString().trim().toLowerCase();
+          if (!isActiveOrderStatus(status)) {
+            throw Exception('Only preparing orders can be voided');
+          }
+
+          final marker = data['inventoryDeducted'];
+          final rawSnapshot = data['inventoryDeductions'];
+          final snapshot = rawSnapshot is List
+              ? rawSnapshot
+                  .whereType<Map>()
+                  .map((line) => Map<String, dynamic>.from(line))
+                  .where((line) =>
+                      (line['inventoryItemId'] ?? '').toString().isNotEmpty)
+                  .toList()
+              : <Map<String, dynamic>>[];
+          final shouldRestore = snapshot.isNotEmpty || marker != false;
+
+          final tableNumber = normalizeOrderTableNumber(data['tableNumber']);
+          final tableLockRef =
+              tableNumber == null ? null : _tableLockRef(eateryId, tableNumber);
           DocumentSnapshot<Map<String, dynamic>>? tableLockSnap;
           if (tableLockRef != null) {
             tableLockSnap = await tx.get(tableLockRef);
@@ -4392,15 +4416,18 @@ class FirebaseService {
               tableLockSnap != null &&
               tableLockSnap.exists) {
             final lockData = tableLockSnap.data() ?? const <String, dynamic>{};
-            final activeOrderId = (lockData['activeOrderId'] ?? '').toString().trim();
-            final existingIds = ((lockData['activeOrderIds'] as List?) ?? const [])
-                .map((e) => e.toString().trim())
-                .where((e) => e.isNotEmpty)
-                .toSet();
+            final activeOrderId =
+                (lockData['activeOrderId'] ?? '').toString().trim();
+            final existingIds =
+                ((lockData['activeOrderIds'] as List?) ?? const [])
+                    .map((e) => e.toString().trim())
+                    .where((e) => e.isNotEmpty)
+                    .toSet();
             if (activeOrderId.isNotEmpty) existingIds.add(activeOrderId);
             existingIds.remove(orderId);
             final nextActiveIds = existingIds.toList();
-            final nextActiveId = nextActiveIds.isEmpty ? '' : nextActiveIds.last;
+            final nextActiveId =
+                nextActiveIds.isEmpty ? '' : nextActiveIds.last;
             tx.set(
               tableLockRef,
               {
@@ -4806,8 +4833,9 @@ class FirebaseService {
 
         try {
           final subSnap = await _withRetry(() => query.get());
-          final ranged =
-              subSnap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList();
+          final ranged = subSnap.docs
+              .map((doc) => orderMapFromData(doc.id, doc.data()))
+              .toList();
           return _filterOrdersByRange(ranged, null, null);
         } catch (e) {
           debugPrint(
@@ -4817,8 +4845,9 @@ class FirebaseService {
       }
 
       final allSnap = await _withRetry(() => collection.get());
-      final allOrders =
-          allSnap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList();
+      final allOrders = allSnap.docs
+          .map((doc) => orderMapFromData(doc.id, doc.data()))
+          .toList();
       return _filterOrdersByRange(allOrders, startDate, endDate);
     } catch (e) {
       throw Exception('Failed to fetch orders: $e');
@@ -4837,7 +4866,7 @@ class FirebaseService {
     try {
       final eateryId = await _requireCurrentEateryId();
       final now = DateTime.now();
-      final cutoff = _todayCutoff(now);
+      final cutoff = todayOrdersCutoff(now);
 
       final snap = await _withRetry(
         () => _eaterySubcollection(eateryId, ordersCollection)
@@ -4848,7 +4877,7 @@ class FirebaseService {
       );
 
       return snap.docs
-          .map((doc) => {'id': doc.id, ...doc.data()})
+          .map((doc) => orderMapFromData(doc.id, doc.data()))
           .where((o) => isActiveOrderStatus((o['status'] ?? '').toString()))
           .toList();
     } catch (e) {
@@ -4878,7 +4907,9 @@ class FirebaseService {
             .get(),
       );
 
-      return snap.docs.map((doc) => {'id': doc.id, ...doc.data()}).toList();
+      return snap.docs
+          .map((doc) => orderMapFromData(doc.id, doc.data()))
+          .toList();
     } catch (e) {
       throw Exception('Failed to fetch order history: $e');
     }
@@ -4888,7 +4919,7 @@ class FirebaseService {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day);
     final endOfDay = startOfDay.add(const Duration(days: 1));
-    final cutoff = _todayCutoff(now);
+    final cutoff = todayOrdersCutoff(now);
     final orders = await getOrders(startDate: cutoff, endDate: endOfDay);
     return orders.where((order) {
       final createdAt = _parseOrderCreatedAt(order['createdAt']);
@@ -4901,12 +4932,17 @@ class FirebaseService {
   static List<Map<String, dynamic>> _orderMapsFromSnapshot(
     QuerySnapshot<Map<String, dynamic>> snapshot,
   ) {
-    return snapshot.docs.map((doc) {
-      final Map<String, dynamic> result = {'id': doc.id};
-      result.addAll(doc.data());
-      return result;
-    }).toList();
+    return snapshot.docs
+        .map((doc) => orderMapFromData(doc.id, doc.data()))
+        .toList();
   }
+
+  @visibleForTesting
+  static Map<String, dynamic> orderMapFromData(
+    String documentId,
+    Map<String, dynamic> data,
+  ) =>
+      {...data, 'id': documentId};
 
   static DateTime? _parseOrderCreatedAt(dynamic createdAt) {
     if (createdAt is Timestamp) return createdAt.toDate();
@@ -4914,12 +4950,12 @@ class FirebaseService {
     return DateTime.tryParse(createdAt?.toString() ?? '');
   }
 
-    // 24/7 eateries: keep late-night orders actionable across midnight.
-  // Orders created in this grace window remain in "today" (and are not treated as
-  // incomplete) until the window passes.
-  static const Duration overnightOrderGrace = Duration(hours: 6);
+  // Keep active orders from the previous calendar day in the main order list
+  // for the full following day so they remain actionable after midnight.
+  static const Duration overnightOrderGrace = Duration(hours: 24);
 
-  static DateTime _todayCutoff(DateTime now) {
+  @visibleForTesting
+  static DateTime todayOrdersCutoff(DateTime now) {
     final startOfDay = DateTime(now.year, now.month, now.day);
     return startOfDay.subtract(overnightOrderGrace);
   }
@@ -4933,7 +4969,7 @@ class FirebaseService {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day);
     final endOfDay = startOfDay.add(const Duration(days: 1));
-    final cutoff = _todayCutoff(now);
+    final cutoff = todayOrdersCutoff(now);
 
     yield* _eaterySubcollection(eateryId, ordersCollection)
         .where(
@@ -4963,7 +4999,7 @@ class FirebaseService {
     }
 
     final now = DateTime.now();
-    final cutoff = _todayCutoff(now);
+    final cutoff = todayOrdersCutoff(now);
 
     yield* _eaterySubcollection(eateryId, ordersCollection)
         .where(

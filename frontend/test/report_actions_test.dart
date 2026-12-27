@@ -7,7 +7,7 @@ import 'package:smarteat/features/finance/presentation/widgets/staff_payment_his
 import 'package:smarteat/features/inventory/presentation/screens/reports_screen.dart';
 
 void main() {
-  testWidgets('finance reports exposes only Bluetooth print and PDF download',
+  testWidgets('finance reports exposes thermal print and PDF download',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -27,11 +27,11 @@ void main() {
     expect(find.byKey(const Key('period-navigator')), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.byKey(const Key('finance-bluetooth-print-button')),
+      find.byKey(const Key('finance-thermal-print-button')),
       500,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Print PDF via Bluetooth printer'), findsOneWidget);
+    expect(find.text('Print via thermal printer'), findsOneWidget);
     expect(find.text('Download PDF'), findsOneWidget);
     expect(find.text('Print PDF'), findsNothing);
     expect(find.text('Share PDF'), findsNothing);
@@ -77,18 +77,18 @@ void main() {
     expect(tester.widget<Text>(missing).style?.color, errorColor);
   });
 
-  testWidgets('inventory reports exposes only Bluetooth print and PDF download',
+  testWidgets('inventory reports exposes thermal print and PDF download',
       (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: ReportsScreen(items: [], movements: [], showAppBar: false),
     ));
 
     await tester.scrollUntilVisible(
-      find.byKey(const Key('inventory-bluetooth-print-button')),
+      find.byKey(const Key('inventory-thermal-print-button')),
       500,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('Print PDF via Bluetooth printer'), findsOneWidget);
+    expect(find.text('Print via thermal printer'), findsOneWidget);
     expect(find.text('Download PDF'), findsOneWidget);
     expect(find.text('Print PDF'), findsNothing);
     expect(find.text('Share PDF'), findsNothing);

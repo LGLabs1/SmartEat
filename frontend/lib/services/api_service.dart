@@ -1792,4 +1792,105 @@ class ApiService {
       statusCode: response.statusCode,
     );
   }
+
+  static const String defaultPrinterApiBaseUrl = String.fromEnvironment(
+    'SMARTEAT_PRINTER_API_BASE_URL',
+    defaultValue: 'http://192.168.1.28:3000/api',
+  );
+
+  static String normalizePrinterApiBaseUrl(String? value) {
+    var url = (value ?? '').trim();
+    if (url.isEmpty) url = defaultPrinterApiBaseUrl;
+    while (url.endsWith('/')) {
+      url = url.substring(0, url.length - 1);
+    }
+    if (!url.endsWith('/api')) url = '$url/api';
+    return url;
+  }
+
+  static Future<Map<String, String>> _printerHeaders() async {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    final token = await _getAuthToken();
+    if (token != null && token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+    return headers;
+  }
+
+  static Future<Map<String, dynamic>> printReceipt(
+    Map<String, dynamic> receipt, {
+    String? baseUrl,
+    bool force = false,
+    String? requestId,
+  }) async {
+    final url = '${normalizePrinterApiBaseUrl(baseUrl)}/print';
+    final headers = await _printerHeaders();
+    if (requestId != null && requestId.trim().isNotEmpty) {
+      headers['x-idempotency-key'] = requestId.trim();
+    }
+    final payload = Map<String, dynamic>.from(receipt);
+    if (force) payload['force'] = true;
+    try {
+      final response = await _client
+          .post(Uri.parse(url), headers: headers, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 25));
+      dynamic decoded;
+      try {
+        decoded = jsonDecode(response.body);
+      } catch (_) {
+        decoded = null;
+      }
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
+      }
+      final error =
+          decoded is Map ? (decoded['error'] ?? decoded['message']) : null;
+      throw Exception(
+        (error ?? '').toString().trim().isNotEmpty
+            ? error.toString()
+            : 'Receipt printing failed (HTTP ${response.statusCode})',
+      );
+    } on SocketException {
+      throw Exception(
+        'USB receipt printer backend is unreachable at $url. Check the laptop, backend server, and Wi-Fi connection.',
+      );
+    } on http.ClientException catch (error) {
+      throw Exception(
+          'Could not reach the receipt printer backend: ${error.message}');
+    }
+  }
+
+  static Future<Map<String, dynamic>> getPrinterStatus({
+    String? baseUrl,
+    String? printerName,
+  }) async {
+    final requestedPrinter = printerName?.trim() ?? '';
+    final query = requestedPrinter.isEmpty
+        ? ''
+        : '?printerName=${Uri.encodeQueryComponent(requestedPrinter)}';
+    final url = '${normalizePrinterApiBaseUrl(baseUrl)}/print/status$query';
+    try {
+      final response = await _client
+          .get(Uri.parse(url), headers: await _printerHeaders())
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) return decoded;
+      }
+      return <String, dynamic>{
+        'available': false,
+        'reason':
+            'Receipt printer backend returned HTTP ${response.statusCode}.',
+      };
+    } catch (_) {
+      return <String, dynamic>{
+        'available': false,
+        'reason':
+            'USB receipt printer backend is unreachable. Check the laptop backend and Wi-Fi connection.',
+      };
+    }
+  }
 }

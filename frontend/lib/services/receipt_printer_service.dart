@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../utils/printer_access.dart';
+import 'api_service.dart';
 import 'bluetooth_printer_service.dart';
 import 'firebase_service.dart';
 import 'pos_settings_service.dart';
+import 'printer_availability_service.dart';
 
 class ReceiptPrintResult {
   const ReceiptPrintResult._(this.printed, [this.error]);
@@ -19,12 +21,18 @@ class ReceiptPrintResult {
       ReceiptPrintResult._(false, error);
 }
 
-/// Sends ESC/POS receipts to the saved Bluetooth Classic printer.
+/// Sends ESC/POS documents and receipts to configured thermal printers.
 class ReceiptPrinterService {
   ReceiptPrinterService._();
 
-  static const int _paperWidth = 32;
+  static const int defaultFeedLines = 14;
+  static const int salesReceiptFeedLines = defaultFeedLines + 4;
+  static const int _narrowPaperWidth = 32;
+  static const int _widePaperWidth = 48;
   static Future<void> _printQueue = Future<void>.value();
+  static Map<String, dynamic>? _usbStatusCache;
+  static DateTime? _usbStatusCheckedAt;
+  static String? _usbStatusCacheKey;
 
   static Future<T> _serialized<T>(Future<T> Function() action) {
     final previous = _printQueue;
@@ -47,11 +55,127 @@ class ReceiptPrinterService {
     return <String, String>{'name': eateryName, 'address': address};
   }
 
+  static int _paperWidthForMm(int paperWidthMm) =>
+      paperWidthMm == 58 ? _narrowPaperWidth : _widePaperWidth;
+
+  static bool useUsbCounterPrinter(PosSettings settings) =>
+      settings.usbReceiptPrintingEnabled &&
+      settings.usbPrinterApiBaseUrl.trim().isNotEmpty &&
+      settings.usbCounterPrinterName.trim().isNotEmpty;
+
+  static bool useUsbKitchenPrinter(PosSettings settings) =>
+      settings.usbReceiptPrintingEnabled &&
+      settings.usbPrinterApiBaseUrl.trim().isNotEmpty &&
+      settings.usbKitchenPrinterName.trim().isNotEmpty;
+
+  static String? usbPrinterNameForRole(
+    PosSettings settings,
+    PrinterRole role,
+  ) {
+    if (role == PrinterRole.counter && useUsbCounterPrinter(settings)) {
+      return settings.usbCounterPrinterName;
+    }
+    if (role == PrinterRole.kitchen && useUsbKitchenPrinter(settings)) {
+      return settings.usbKitchenPrinterName;
+    }
+    return null;
+  }
+
+  static Future<PrinterAvailabilityResult> counterAvailability({
+    PosSettings? settings,
+  }) async {
+    final resolved = settings ??
+        await PosSettingsService.load().catchError(
+          (dynamic _) => const PosSettings(),
+        );
+    if (!useUsbCounterPrinter(resolved)) {
+      return PrinterAvailabilityService.resolve(role: PrinterRole.counter);
+    }
+
+    return _usbPrinterAvailability(
+      settings: resolved,
+      printerName: resolved.usbCounterPrinterName,
+      role: PrinterRole.counter,
+    );
+  }
+
+  static Future<PrinterAvailabilityResult> kitchenAvailability({
+    PosSettings? settings,
+  }) async {
+    final resolved = settings ??
+        await PosSettingsService.load().catchError(
+          (dynamic _) => const PosSettings(),
+        );
+    if (!useUsbKitchenPrinter(resolved)) {
+      return PrinterAvailabilityService.resolve(role: PrinterRole.kitchen);
+    }
+
+    return _usbPrinterAvailability(
+      settings: resolved,
+      printerName: resolved.usbKitchenPrinterName,
+      role: PrinterRole.kitchen,
+    );
+  }
+
+  static Future<PrinterAvailabilityResult> _usbPrinterAvailability({
+    required PosSettings settings,
+    required String printerName,
+    required PrinterRole role,
+  }) async {
+    final now = DateTime.now();
+    final cacheKey = '${settings.usbPrinterApiBaseUrl}|$printerName';
+    Map<String, dynamic>? status = _usbStatusCache;
+    if (status == null ||
+        _usbStatusCheckedAt == null ||
+        _usbStatusCacheKey != cacheKey ||
+        now.difference(_usbStatusCheckedAt!) > const Duration(seconds: 8)) {
+      status = await ApiService.getPrinterStatus(
+        baseUrl: settings.usbPrinterApiBaseUrl,
+        printerName: printerName,
+      );
+      _usbStatusCache = status;
+      _usbStatusCheckedAt = now;
+      _usbStatusCacheKey = cacheKey;
+    }
+
+    final names = (status['printers'] as List?)
+            ?.whereType<Map>()
+            .where((entry) => entry['offline'] != true)
+            .map((entry) => (entry['printer'] ?? '').toString().trim())
+            .where((name) => name.isNotEmpty)
+            .toSet()
+            .toList() ??
+        const <String>[];
+    final statusPrinterName = names.isNotEmpty
+        ? names.join(' + ')
+        : (status['printer'] ?? '').toString().trim();
+
+    if (status['available'] == true) {
+      return PrinterAvailabilityResult(
+        available: true,
+        message: statusPrinterName.isEmpty
+            ? 'USB ${role.label.toLowerCase()} printer is ready.'
+            : '$statusPrinterName is connected via USB and ready.',
+        printerName: statusPrinterName,
+        role: role,
+        isUsb: true,
+      );
+    }
+    return PrinterAvailabilityResult(
+      available: false,
+      message: (status['reason'] ?? '').toString().trim().isEmpty
+          ? 'USB ${role.label.toLowerCase()} printer is unavailable. Check the laptop backend and Wi-Fi.'
+          : status['reason'].toString(),
+      printerName: statusPrinterName,
+      role: role,
+      isUsb: true,
+    );
+  }
+
   static Future<BluetoothPrinterDevice?> _connectRole(
     PrinterRole role,
   ) async {
-    final printer =
-        await BluetoothPrinterService.loadSavedPrinter(role: role);
+    final printer = await BluetoothPrinterService.loadSavedPrinter(role: role);
     if (printer == null) {
       return null;
     }
@@ -74,8 +198,72 @@ class ReceiptPrinterService {
     DateTime? createdAt,
     String footer = 'Powered by SmartEat',
     PrinterRole role = PrinterRole.counter,
+    String? customerName,
+    bool force = false,
+    String? requestId,
   }) {
     return _serialized(() async {
+      final settings = await PosSettingsService.load().catchError(
+        (dynamic _) => const PosSettings(),
+      );
+      if (role == PrinterRole.counter && useUsbCounterPrinter(settings)) {
+        final header = await _loadEateryHeader();
+        final createdAtValue = createdAt ?? DateTime.now();
+        final bytes = buildOrderReceipt(
+          orderId: orderId,
+          items: items,
+          totalAmount: totalAmount,
+          paymentMethod: paymentMethod,
+          amountReceived: amountReceived,
+          change: change,
+          referenceNumber: referenceNumber,
+          paymentStatus: paymentStatus,
+          createdAt: createdAtValue,
+          eateryName: header['name'] ?? '',
+          address: header['address'] ?? '',
+          footer: footer,
+          customerName: customerName,
+          paperWidthMm: settings.receiptPaperWidthMm,
+          feedLines: salesReceiptFeedLines,
+        );
+        final receipt = <String, dynamic>{
+          'orderId': orderId,
+          'businessName': header['name'] ?? '',
+          'address': header['address'] ?? '',
+          'customerName': customerName ?? '',
+          'items': items,
+          'totalAmount': totalAmount,
+          'paymentMethod': paymentMethod,
+          'amountReceived': amountReceived,
+          'change': change,
+          'referenceNumber': referenceNumber ?? '',
+          'paymentStatus': paymentStatus,
+          'createdAt': createdAtValue.toIso8601String(),
+          'footer': footer,
+          'receiptType': 'receipt',
+          'printerName': settings.usbCounterPrinterName,
+          'paperWidthMm': settings.receiptPaperWidthMm,
+          'feedLines': salesReceiptFeedLines,
+          'autoCut': true,
+          'data': base64Encode(bytes),
+        };
+        try {
+          final response = await ApiService.printReceipt(
+            receipt,
+            baseUrl: settings.usbPrinterApiBaseUrl,
+            force: force,
+            requestId: requestId,
+          );
+          if (response['printed'] == true || response['duplicate'] == true) {
+            return ReceiptPrintResult.success();
+          }
+          return ReceiptPrintResult.failure(
+              'Receipt printer did not accept the job.');
+        } catch (error) {
+          return ReceiptPrintResult.failure(error.toString());
+        }
+      }
+
       final printer = await _connectRole(role);
       if (printer == null) {
         return ReceiptPrintResult.failure(
@@ -97,6 +285,8 @@ class ReceiptPrinterService {
         eateryName: header['name'] ?? '',
         address: header['address'] ?? '',
         footer: footer,
+        paperWidthMm: settings.receiptPaperWidthMm,
+        feedLines: salesReceiptFeedLines,
       );
 
       final printed =
@@ -119,8 +309,25 @@ class ReceiptPrinterService {
     PrinterRole role = PrinterRole.counter,
   }) {
     return _serialized(() async {
-      final printer = await _connectRole(role);
-      if (printer == null) {
+      final settings = await PosSettingsService.load().catchError(
+        (dynamic _) => const PosSettings(),
+      );
+      final usbPrinterName = usbPrinterNameForRole(settings, role);
+      if (usbPrinterName != null) {
+        try {
+          final availability = role == PrinterRole.counter
+              ? await counterAvailability(settings: settings)
+              : await kitchenAvailability(settings: settings);
+          if (!availability.available) {
+            return ReceiptPrintResult.failure(availability.message);
+          }
+        } catch (error) {
+          return ReceiptPrintResult.failure(error.toString());
+        }
+      }
+
+      final printer = usbPrinterName == null ? await _connectRole(role) : null;
+      if (usbPrinterName == null && printer == null) {
         return ReceiptPrintResult.failure(
           'No ${role.label.toLowerCase()} Bluetooth printer selected. Open Settings > Receipt Printing.',
         );
@@ -135,7 +342,41 @@ class ReceiptPrinterService {
         createdAt: createdAt ?? DateTime.now(),
         eateryName: header['name'] ?? '',
         address: header['address'] ?? '',
+        paperWidthMm: settings.receiptPaperWidthMm,
+        feedLines: defaultFeedLines,
       );
+
+      if (usbPrinterName != null) {
+        try {
+          final response = await ApiService.printReceipt(
+            <String, dynamic>{
+              'orderId': 'REPORT-${DateTime.now().microsecondsSinceEpoch}',
+              'items': const <dynamic>[],
+              'totalAmount': 0,
+              'data': base64Encode(bytes),
+              'printerName': usbPrinterName,
+              'receiptType': 'report',
+              'paperWidthMm': settings.receiptPaperWidthMm,
+              'feedLines': defaultFeedLines,
+              'autoCut': true,
+            },
+            baseUrl: settings.usbPrinterApiBaseUrl,
+          );
+          if (response['printed'] == true || response['duplicate'] == true) {
+            return ReceiptPrintResult.success();
+          }
+          return ReceiptPrintResult.failure(
+            'The ${role.label.toLowerCase()} printer did not accept the report.',
+          );
+        } catch (error) {
+          return ReceiptPrintResult.failure(error.toString());
+        }
+      }
+
+      if (printer == null) {
+        return ReceiptPrintResult.failure(
+            'No ${role.label.toLowerCase()} printer is connected.');
+      }
 
       final printed =
           await BluetoothPrinterService.printBytes(printer.address, bytes);
@@ -158,6 +399,48 @@ class ReceiptPrinterService {
   }) {
     return _serialized(() async {
       const role = PrinterRole.kitchen;
+      final settings = await PosSettingsService.load().catchError(
+        (dynamic _) => const PosSettings(),
+      );
+      if (useUsbKitchenPrinter(settings)) {
+        final header = await _loadEateryHeader();
+        final bytes = buildKitchenTicket(
+          orderId: orderId,
+          items: items,
+          tableLabel: tableLabel,
+          takeout: takeout,
+          notes: notes,
+          createdAt: createdAt ?? DateTime.now(),
+          eateryName: header['name'] ?? '',
+          address: header['address'] ?? '',
+          paperWidthMm: settings.receiptPaperWidthMm,
+          feedLines: defaultFeedLines,
+        );
+        try {
+          final response = await ApiService.printReceipt(
+            <String, dynamic>{
+              'orderId': orderId,
+              'items': const <dynamic>[],
+              'totalAmount': 0,
+              'data': base64Encode(bytes),
+              'printerName': settings.usbKitchenPrinterName,
+              'receiptType': 'kitchen_ticket',
+              'paperWidthMm': settings.receiptPaperWidthMm,
+              'feedLines': defaultFeedLines,
+            },
+            baseUrl: settings.usbPrinterApiBaseUrl,
+          );
+          if (response['printed'] == true || response['duplicate'] == true) {
+            return ReceiptPrintResult.success();
+          }
+          return ReceiptPrintResult.failure(
+            'Kitchen printer did not accept the ticket.',
+          );
+        } catch (error) {
+          return ReceiptPrintResult.failure(error.toString());
+        }
+      }
+
       final printer = await _connectRole(role);
       if (printer == null) {
         return ReceiptPrintResult.failure(
@@ -175,6 +458,8 @@ class ReceiptPrinterService {
         createdAt: createdAt ?? DateTime.now(),
         eateryName: header['name'] ?? '',
         address: header['address'] ?? '',
+        paperWidthMm: settings.receiptPaperWidthMm,
+        feedLines: defaultFeedLines,
       );
 
       final printed =
@@ -193,9 +478,7 @@ class ReceiptPrinterService {
     required List<Map<String, dynamic>> items,
     int? tableNumber,
     bool isAdmin = false,
-    bool autoPrintEnabled = true,
   }) async {
-    if (!autoPrintEnabled) return null;
     final orderId = (order['id'] ?? '').toString().trim();
     if (orderId.isEmpty) return null;
 
@@ -225,6 +508,61 @@ class ReceiptPrinterService {
     );
   }
 
+  static Future<ReceiptPrintResult?> autoPrintCreatedOrderReceiptIfEnabled({
+    required Map<String, dynamic> order,
+    required List<Map<String, dynamic>> items,
+    required double totalAmount,
+    String? paymentMethod,
+    double? amountReceived,
+    double? change,
+    String? referenceNumber,
+    String paymentStatus = 'paid',
+    String footer = 'Powered by SmartEat',
+    String? customerName,
+    bool isAdmin = false,
+    bool autoPrintEnabled = true,
+  }) async {
+    if (!autoPrintEnabled) return null;
+    final orderId = (order['id'] ?? '').toString().trim();
+    if (orderId.isEmpty) return null;
+
+    final settings = await PosSettingsService.load().catchError(
+      (dynamic _) => const PosSettings(),
+    );
+    if (!settings.receiptPrintingEnabled ||
+        !settings.autoPrintReceiptEnabled ||
+        !canConnectPrinter(
+          isAdmin: isAdmin,
+          receiptPrintingEnabled: settings.receiptPrintingEnabled,
+        )) {
+      return null;
+    }
+
+    final printer = await counterAvailability(settings: settings);
+    if (!printer.available) {
+      return ReceiptPrintResult.failure(printer.message);
+    }
+
+    return printOrder(
+      orderId: orderId,
+      items: items,
+      totalAmount: totalAmount,
+      paymentMethod:
+          paymentMethod ?? (order['paymentMethod'] ?? 'cash').toString(),
+      amountReceived:
+          amountReceived ?? (order['amountReceived'] as num?)?.toDouble(),
+      change: change ?? (order['change'] as num?)?.toDouble(),
+      referenceNumber:
+          referenceNumber ?? (order['referenceNumber'] ?? '').toString(),
+      paymentStatus: paymentStatus,
+      footer: settings.receiptFooter.trim().isEmpty
+          ? footer
+          : settings.receiptFooter,
+      customerName:
+          customerName ?? (order['customerName'] ?? '').toString().trim(),
+    );
+  }
+
   static Uint8List buildDocumentReceipt({
     required String title,
     required List<String> lines,
@@ -233,12 +571,15 @@ class ReceiptPrinterService {
     String footer = 'Powered by SmartEat',
     String eateryName = '',
     String address = '',
+    int paperWidthMm = PosSettings.defaultReceiptPaperWidthMm,
+    int feedLines = defaultFeedLines,
   }) {
     final builder = BytesBuilder();
+    final paperWidth = _paperWidthForMm(paperWidthMm);
 
     void add(List<int> bytes) => builder.add(bytes);
     void line(String value) => add(ascii.encode('${_ascii(value)}\n'));
-    void divider() => line('-' * _paperWidth);
+    void divider() => line('-' * paperWidth);
 
     add([0x1B, 0x40]);
     add([0x1B, 0x74, 0x00]);
@@ -247,28 +588,28 @@ class ReceiptPrinterService {
     add([0x1B, 0x45, 0x01]);
     add([0x1D, 0x21, 0x11]);
     final header = eateryName.isEmpty ? 'SMARTEAT' : eateryName.toUpperCase();
-    for (final part in _wrap(_ascii(header), _paperWidth ~/ 2)) {
+    for (final part in _wrap(_ascii(header), paperWidth ~/ 2)) {
       line(part);
     }
     add([0x1D, 0x21, 0x00]);
     add([0x1B, 0x45, 0x00]);
 
     if (address.trim().isNotEmpty) {
-      for (final part in _wrap(_ascii(address.trim()), _paperWidth)) {
+      for (final part in _wrap(_ascii(address.trim()), paperWidth)) {
         line(part);
       }
     }
 
     add([0x1B, 0x45, 0x01]);
     add([0x1D, 0x21, 0x01]);
-    for (final part in _wrap(_ascii(title.trim().toUpperCase()), _paperWidth)) {
+    for (final part in _wrap(_ascii(title.trim().toUpperCase()), paperWidth)) {
       line(part);
     }
     add([0x1D, 0x21, 0x00]);
     add([0x1B, 0x45, 0x00]);
 
     if (subtitle.trim().isNotEmpty) {
-      for (final part in _wrap(_ascii(subtitle.trim()), _paperWidth)) {
+      for (final part in _wrap(_ascii(subtitle.trim()), paperWidth)) {
         line(part);
       }
     }
@@ -287,13 +628,13 @@ class ReceiptPrinterService {
           : null;
       if (section != null) {
         add([0x1B, 0x45, 0x01]);
-        for (final part in _wrap(_ascii(section.trim()), _paperWidth)) {
+        for (final part in _wrap(_ascii(section.trim()), paperWidth)) {
           line(part);
         }
         add([0x1B, 0x45, 0x00]);
         continue;
       }
-      for (final part in _wrap(_ascii(rawLine), _paperWidth)) {
+      for (final part in _wrap(_ascii(rawLine), paperWidth)) {
         line(part);
       }
     }
@@ -301,11 +642,11 @@ class ReceiptPrinterService {
     divider();
     add([0x1B, 0x61, 0x01]);
     if (footer.trim().isNotEmpty) {
-      for (final part in _wrap(_ascii(footer.trim()), _paperWidth)) {
+      for (final part in _wrap(_ascii(footer.trim()), paperWidth)) {
         line(part);
       }
     }
-    add([0x1B, 0x64, 0x04]);
+    add([0x1B, 0x64, feedLines.clamp(0, 30).toInt()]);
     add([0x1D, 0x56, 0x42, 0x00]);
     return builder.toBytes();
   }
@@ -328,8 +669,12 @@ class ReceiptPrinterService {
     String eateryName = '',
     String address = '',
     String footer = 'Powered by SmartEat',
+    String? customerName,
+    int paperWidthMm = PosSettings.defaultReceiptPaperWidthMm,
+    int feedLines = salesReceiptFeedLines,
   }) {
     final builder = BytesBuilder();
+    final paperWidth = _paperWidthForMm(paperWidthMm);
 
     void add(List<int> bytes) => builder.add(bytes);
     void line(String value) => add(ascii.encode('${_ascii(value)}\n'));
@@ -337,21 +682,21 @@ class ReceiptPrinterService {
     void twoColumn(String left, String right) {
       final leftText = _ascii(left);
       final rightText = _ascii(right);
-      if (rightText.length >= _paperWidth) {
+      if (rightText.length >= paperWidth) {
         line(rightText);
         return;
       }
-      if (leftText.length + rightText.length + 1 <= _paperWidth) {
+      if (leftText.length + rightText.length + 1 <= paperWidth) {
         line('$leftText'
-            '${' ' * (_paperWidth - leftText.length - rightText.length)}'
+            '${' ' * (paperWidth - leftText.length - rightText.length)}'
             '$rightText');
       } else {
         line(leftText);
-        line('${' ' * (_paperWidth - rightText.length)}$rightText');
+        line('${' ' * (paperWidth - rightText.length)}$rightText');
       }
     }
 
-    void divider() => line('-' * _paperWidth);
+    void divider() => line('-' * paperWidth);
 
     // Initialize, select PC437, and reset any previous formatting.
     add([0x1B, 0x40]);
@@ -361,14 +706,14 @@ class ReceiptPrinterService {
     add([0x1B, 0x45, 0x01]);
     add([0x1D, 0x21, 0x11]);
     final header = eateryName.isEmpty ? 'SMARTEAT' : eateryName.toUpperCase();
-    for (final part in _wrap(_ascii(header), _paperWidth ~/ 2)) {
+    for (final part in _wrap(_ascii(header), paperWidth ~/ 2)) {
       line(part);
     }
     add([0x1D, 0x21, 0x00]);
     add([0x1B, 0x45, 0x00]);
 
     if (address.isNotEmpty) {
-      for (final part in _wrap(_ascii(address), _paperWidth)) {
+      for (final part in _wrap(_ascii(address), paperWidth)) {
         line(part);
       }
     }
@@ -379,6 +724,12 @@ class ReceiptPrinterService {
     final shortId = orderId.trim();
     line('Order #${shortId.length <= 8 ? shortId : shortId.substring(0, 8)}');
     line('Date: ${_formatDateTime(createdAt)}');
+    final customer = (customerName ?? '').trim();
+    if (customer.isNotEmpty) {
+      for (final part in _wrap(_ascii('Customer: $customer'), paperWidth)) {
+        line(part);
+      }
+    }
     divider();
 
     for (final item in items) {
@@ -387,7 +738,7 @@ class ReceiptPrinterService {
       final price = _asDouble(item['price']);
       final subtotal =
           item['subtotal'] != null ? _asDouble(item['subtotal']) : price * qty;
-      for (final part in _wrap(_ascii(name), _paperWidth)) {
+      for (final part in _wrap(_ascii(name), paperWidth)) {
         line(part);
       }
       twoColumn(
@@ -415,7 +766,7 @@ class ReceiptPrinterService {
     }
     final reference = (referenceNumber ?? '').trim();
     if (reference.isNotEmpty) {
-      for (final part in _wrap('Ref: $reference', _paperWidth)) {
+      for (final part in _wrap('Ref: $reference', paperWidth)) {
         line(part);
       }
     }
@@ -425,13 +776,13 @@ class ReceiptPrinterService {
     line('Thank you!');
     final footerText = footer.trim();
     if (footerText.isNotEmpty) {
-      for (final part in _wrap(_ascii(footerText), _paperWidth)) {
+      for (final part in _wrap(_ascii(footerText), paperWidth)) {
         line(part);
       }
     }
 
     // Feed enough paper for the cutter and cut.
-    add([0x1B, 0x64, 0x04]);
+    add([0x1B, 0x64, feedLines.clamp(0, 30).toInt()]);
     add([0x1D, 0x56, 0x42, 0x00]);
 
     return builder.toBytes();
@@ -446,12 +797,15 @@ class ReceiptPrinterService {
     String? notes,
     String eateryName = '',
     String address = '',
+    int paperWidthMm = PosSettings.defaultReceiptPaperWidthMm,
+    int feedLines = defaultFeedLines,
   }) {
     final builder = BytesBuilder();
+    final paperWidth = _paperWidthForMm(paperWidthMm);
 
     void add(List<int> bytes) => builder.add(bytes);
     void line(String value) => add(ascii.encode('${_ascii(value)}\n'));
-    void divider() => line('-' * _paperWidth);
+    void divider() => line('-' * paperWidth);
 
     add([0x1B, 0x40]);
     add([0x1B, 0x74, 0x00]);
@@ -460,14 +814,14 @@ class ReceiptPrinterService {
     add([0x1B, 0x45, 0x01]);
     add([0x1D, 0x21, 0x11]);
     final header = eateryName.isEmpty ? 'SMARTEAT' : eateryName.toUpperCase();
-    for (final part in _wrap(_ascii(header), _paperWidth ~/ 2)) {
+    for (final part in _wrap(_ascii(header), paperWidth ~/ 2)) {
       line(part);
     }
     add([0x1D, 0x21, 0x00]);
     add([0x1B, 0x45, 0x00]);
 
     if (address.trim().isNotEmpty) {
-      for (final part in _wrap(_ascii(address.trim()), _paperWidth)) {
+      for (final part in _wrap(_ascii(address.trim()), paperWidth)) {
         line(part);
       }
     }
@@ -493,12 +847,11 @@ class ReceiptPrinterService {
             destination.startsWith('TAKEOUT')
         ? ''
         : 'TABLE ';
-    final destinationLine = takeout || destinationText.isEmpty
-        ? 'TAKEOUT'
-        : '$prefix$destination';
+    final destinationLine =
+        takeout || destinationText.isEmpty ? 'TAKEOUT' : '$prefix$destination';
     add([0x1B, 0x45, 0x01]);
     add([0x1D, 0x21, 0x01]);
-    for (final part in _wrap(_ascii(destinationLine), _paperWidth)) {
+    for (final part in _wrap(_ascii(destinationLine), paperWidth)) {
       line(part);
     }
     add([0x1D, 0x21, 0x00]);
@@ -508,14 +861,14 @@ class ReceiptPrinterService {
     for (final item in items) {
       final name = (item['name'] ?? 'Item').toString().trim();
       final qty = _asInt(item['quantity']);
-      final label = '${qty}x ${name.isEmpty ? 'Item' : name}';
-      final wrapped = _wrap(_ascii(label), _paperWidth);
+      final label = '[ ] ${qty}x ${name.isEmpty ? 'Item' : name}';
+      final wrapped = _wrap(_ascii(label), paperWidth);
       for (var i = 0; i < wrapped.length; i++) {
         line(i == 0 ? wrapped[i] : '  ${wrapped[i]}');
       }
       final itemNote = _itemNote(item);
       if (itemNote.isNotEmpty) {
-        for (final part in _wrap('  * ${_ascii(itemNote)}', _paperWidth)) {
+        for (final part in _wrap('  * ${_ascii(itemNote)}', paperWidth)) {
           line(part);
         }
       }
@@ -527,14 +880,14 @@ class ReceiptPrinterService {
       add([0x1B, 0x45, 0x01]);
       line('NOTES:');
       add([0x1B, 0x45, 0x00]);
-      for (final part in _wrap(_ascii(orderNotes), _paperWidth)) {
+      for (final part in _wrap(_ascii(orderNotes), paperWidth)) {
         line(part);
       }
     }
 
     divider();
     line('');
-    add([0x1B, 0x64, 0x04]);
+    add([0x1B, 0x64, feedLines.clamp(0, 30).toInt()]);
     add([0x1D, 0x56, 0x42, 0x00]);
     return builder.toBytes();
   }

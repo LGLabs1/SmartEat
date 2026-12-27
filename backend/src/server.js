@@ -32,12 +32,28 @@ function isDevelopmentLocalOrigin(origin) {
   );
 }
 
+function isLocalNetworkOrigin(origin) {
+  if (String(process.env.ALLOW_LAN_ORIGINS || 'true').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  const match = /^http:\/\/(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.exec(origin);
+  if (!match) return false;
+  const octets = match[1].split('.').map(Number);
+  if (octets.some((part) => part > 255)) return false;
+  return (
+    (octets[0] === 192 && octets[1] === 168) ||
+    (octets[0] === 10) ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31)
+  );
+}
+
 const corsOptions = {
   origin(origin, callback) {
     if (!origin) return callback(null, true);
     if (
       allowAnyOrigin ||
       isDevelopmentLocalOrigin(origin) ||
+      isLocalNetworkOrigin(origin) ||
       allowedOrigins.includes(origin)
     ) {
       return callback(null, true);
@@ -84,6 +100,7 @@ app.use('/api/chatbot', require('./routes/chatbotRoutes'));
 app.use('/api/sms', require('./routes/smsRoutes'));
 app.use('/api/notifications', require('./routes/notificationRoutes'));
 app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/print', require('./routes/printRoutes'));
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {

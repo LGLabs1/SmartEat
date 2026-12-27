@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -8,7 +8,6 @@ import '../services/api_service.dart';
 import '../services/auth_provider.dart';
 import '../services/firebase_service.dart';
 import '../services/pos_settings_service.dart';
-import '../services/printer_availability_service.dart';
 import '../services/receipt_printer_service.dart';
 import '../services/sound_service.dart';
 import '../services/staff_shift_gate.dart';
@@ -24,10 +23,7 @@ import '../widgets/inline_error_banner.dart';
 import '../widgets/payment_method_dialog.dart';
 import '../widgets/skeleton_loaders.dart';
 import '../utils/error_messages.dart';
-// Shares the incomplete-order row with the admin dashboard. It lives in
-// dashboard_screen.dart rather than a widget file because it is already
-// public there, and a widget-to-widget import would be the larger change.
-import 'dashboard_screen.dart' show IncompleteOrderRow;
+import '../utils/order_auto_void.dart';
 
 /// Today's orders, shared by the admin and staff dashboards.
 ///
@@ -58,7 +54,9 @@ class _OrdersScreenState extends State<OrdersScreen>
     with SingleTickerProviderStateMixin {
   Stream<List<Map<String, dynamic>>>? _ordersStream;
   StreamSubscription<List<Map<String, dynamic>>>? _tableLocksSubscription;
+  StreamSubscription<List<Map<String, dynamic>>>? _incompleteOrdersSubscription;
   Timer? _waitTicker;
+  DateTime? _ordersStreamDate;
   bool _isRefreshingToday = false;
   _StatusFilter _statusFilter = _StatusFilter.all;
   final TextEditingController _searchController = TextEditingController();
@@ -84,9 +82,7 @@ class _OrdersScreenState extends State<OrdersScreen>
   List<Map<String, dynamic>> _history = const [];
   String? _historyDateFilter;
 
-  // Incomplete orders (opened on an earlier day, never completed) - admins
-  // only. Moved here from the admin home dashboard so every order workflow
-  // lives on one page.
+  // Older active orders remain actionable until auto-voided.
   bool _loadingIncomplete = false;
   String? _incompleteError;
   List<Map<String, dynamic>> _incomplete = const [];
@@ -96,7 +92,6 @@ class _OrdersScreenState extends State<OrdersScreen>
   Object? _inlineError;
   String? _inlineErrorContext;
   VoidCallback? _inlineErrorRetry;
-
 
   static String _formatDuration(Duration duration) {
     final totalMinutes = duration.inMinutes < 0 ? 0 : duration.inMinutes;
@@ -119,11 +114,14 @@ class _OrdersScreenState extends State<OrdersScreen>
     if (createdAt == null) return null;
     final status = (order['status'] ?? '').toString().trim().toLowerCase();
     final isCompleted = status == 'completed';
-    final end = isCompleted ? (_completionTimeOf(order) ?? DateTime.now()) : DateTime.now();
+    final end = isCompleted
+        ? (_completionTimeOf(order) ?? DateTime.now())
+        : DateTime.now();
     final duration = end.difference(createdAt);
     final label = _formatDuration(duration);
     return isCompleted ? 'Waited $label' : 'Elapsed $label';
   }
+
   void _showInlineError(
     Object error, {
     String? operationContext,
@@ -227,12 +225,20 @@ class _OrdersScreenState extends State<OrdersScreen>
       _setView(_OrdersView.tables);
     }
     _waitTicker = Timer.periodic(const Duration(seconds: 30), (_) {
+      final now = DateTime.now();
+      final streamDate = _ordersStreamDate;
+      if (streamDate == null ||
+          streamDate.year != now.year ||
+          streamDate.month != now.month ||
+          streamDate.day != now.day) {
+        unawaited(_initOrdersStream(preserveExisting: true));
+      }
       if (mounted) setState(() {});
     });
     _initOrdersStream();
     _initTableLocksStream();
     _loadTableSettings();
-    if (widget.isAdmin) _loadIncomplete();
+    if (widget.isAdmin) _initIncompleteOrdersStream();
     _syncBackHandler();
   }
 
@@ -250,6 +256,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     _mergePulseController.dispose();
     _waitTicker?.cancel();
     _tableLocksSubscription?.cancel();
+    _incompleteOrdersSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -318,11 +325,71 @@ class _OrdersScreenState extends State<OrdersScreen>
     }
   }
 
+  void _initIncompleteOrdersStream() {
+    _loadingIncomplete = true;
+    _incompleteOrdersSubscription?.cancel();
+    _incompleteOrdersSubscription =
+        FirebaseService.getIncompleteOrdersStream().listen(
+      (orders) {
+        if (!mounted) return;
+        setState(() {
+          _incomplete = orders;
+          _incompleteError = null;
+          _loadingIncomplete = false;
+        });
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        setState(() {
+          _incompleteError = error.toString();
+          _loadingIncomplete = false;
+        });
+      },
+    );
+  }
+
+  Future<void> _markOrderItemsPrepared(Map<String, dynamic> order) async {
+    final orderId = (order['id'] ?? '').toString().trim();
+    final items = order['items'] as List<dynamic>? ?? const [];
+    final indexes = FirebaseService.unpreparedOrderItemIndexes(items);
+    if (orderId.isNotEmpty && indexes.isNotEmpty) {
+      await ApiService.setOrderItemsPrepared(
+        orderId,
+        indexes,
+        prepared: true,
+      );
+    }
+  }
+
+  void _requireCompletedOrderResponse(Map<String, dynamic> response) {
+    final result = response['data'];
+    if (result is! Map || result['status'] != 'completed') {
+      throw StateError('Order completion did not update the order status.');
+    }
+  }
+
   Future<void> _completeIncomplete(String orderId) async {
     if (orderId.isEmpty) return;
+    final order = _incomplete.firstWhere(
+      (candidate) => (candidate['id'] ?? '').toString() == orderId,
+      orElse: () => const <String, dynamic>{},
+    );
+    if (order.isNotEmpty &&
+        OrderAutoVoidPolicy.isExpired(
+          createdAt: _createdAtOf(order),
+          afterHours: _tableSettings.orderAutoVoidAfterHours,
+        )) {
+      _showInlineError(
+        'This order has reached its automatic void time and cannot be completed.',
+        operationContext: 'order',
+      );
+      return;
+    }
     setState(() => _completingOrderId = orderId);
     try {
-      await ApiService.completeOrder(orderId);
+      if (order.isNotEmpty) await _markOrderItemsPrepared(order);
+      final response = await ApiService.completeOrder(orderId);
+      _requireCompletedOrderResponse(response);
       await SoundService.playOrderCompleted();
       if (!mounted) return;
       await _loadIncomplete();
@@ -375,8 +442,17 @@ class _OrdersScreenState extends State<OrdersScreen>
     for (final order in _incomplete) {
       final id = (order['id'] ?? '').toString();
       if (id.isEmpty) continue;
+      if (OrderAutoVoidPolicy.isExpired(
+        createdAt: _createdAtOf(order),
+        afterHours: _tableSettings.orderAutoVoidAfterHours,
+      )) {
+        failed++;
+        continue;
+      }
       try {
-        await ApiService.completeOrder(id);
+        await _markOrderItemsPrepared(order);
+        final response = await ApiService.completeOrder(id);
+        _requireCompletedOrderResponse(response);
         completed++;
       } catch (_) {
         failed++;
@@ -406,6 +482,8 @@ class _OrdersScreenState extends State<OrdersScreen>
   /// listened to". Clearing the field first and always creating a new stream
   /// sidesteps that entirely.
   Future<void> _initOrdersStream({bool preserveExisting = false}) async {
+    final now = DateTime.now();
+    _ordersStreamDate = DateTime(now.year, now.month, now.day);
     if (preserveExisting) {
       if (mounted) setState(() => _isRefreshingToday = true);
     } else if (mounted) {
@@ -593,23 +671,32 @@ class _OrdersScreenState extends State<OrdersScreen>
     );
   }
 
-
   Widget _buildTablesSection() {
     final locksByTable = <int, Map<String, dynamic>>{};
     for (final lock in _tableLocks) {
-      final table = FirebaseService.normalizeOrderTableNumber(lock['tableNumber']);
+      final table =
+          FirebaseService.normalizeOrderTableNumber(lock['tableNumber']);
       if (table != null) locksByTable[table] = lock;
     }
-    final count = (_tableSettings.tableCount <= 0 ? 0 : _tableSettings.tableCount);
-    final occupied = locksByTable.values.where((l) => FirebaseService.tableSessionStatus(l) != 'available').length;
+    final count =
+        (_tableSettings.tableCount <= 0 ? 0 : _tableSettings.tableCount);
+    final occupied = locksByTable.values
+        .where((l) => FirebaseService.tableSessionStatus(l) != 'available')
+        .length;
     return SectionCard(
       title: 'Tables',
       icon: Icons.table_restaurant_outlined,
       badge: occupied.toString() + '/' + count.toString(),
       action: widget.isAdmin
           ? (_savingTableSettings
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-              : IconButton(tooltip: 'Edit table count', onPressed: _loadingTableSettings ? null : _editTableCount, icon: const Icon(Icons.edit_outlined)))
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : IconButton(
+                  tooltip: 'Edit table count',
+                  onPressed: _loadingTableSettings ? null : _editTableCount,
+                  icon: const Icon(Icons.edit_outlined)))
           : null,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Padding(
@@ -620,30 +707,37 @@ class _OrdersScreenState extends State<OrdersScreen>
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               FilledButton.tonalIcon(
-                onPressed: (count < 2 || _loadingTableSettings || _mergeSubmitting)
-                    ? null
-                    : () {
-                        setState(() {
-                          if (_mergeMode) {
-                            _cancelMergeMode();
-                          } else {
-                            _mergeMode = true;
-                            _mergeAnchorTable = null;
-                            _mergeMemberTables.clear();
-                            _mergePulseController.repeat(reverse: true);
-                          }
-                        });
-                      },
+                onPressed:
+                    (count < 2 || _loadingTableSettings || _mergeSubmitting)
+                        ? null
+                        : () {
+                            setState(() {
+                              if (_mergeMode) {
+                                _cancelMergeMode();
+                              } else {
+                                _mergeMode = true;
+                                _mergeAnchorTable = null;
+                                _mergeMemberTables.clear();
+                                _mergePulseController.repeat(reverse: true);
+                              }
+                            });
+                          },
                 icon: Icon(_mergeMode ? Icons.close : Icons.link),
                 label: Text(_mergeMode ? 'Cancel merge' : 'Merge tables'),
               ),
               if (_mergeMode)
                 FilledButton.icon(
-                  onPressed: (_mergeAnchorTable != null && _mergeMemberTables.isNotEmpty && !_mergeSubmitting)
+                  onPressed: (_mergeAnchorTable != null &&
+                          _mergeMemberTables.isNotEmpty &&
+                          !_mergeSubmitting)
                       ? _confirmMergeSelection
                       : null,
                   icon: _mergeSubmitting
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
                       : const Icon(Icons.check),
                   label: const Text('Confirm merge'),
                 ),
@@ -653,22 +747,35 @@ class _OrdersScreenState extends State<OrdersScreen>
                         ? 'Select an available table. The first table you select becomes the main (anchor) table.'
                         : 'Main table: Table ${_mergeAnchorTable!}. Select more available tables to merge, then confirm.')
                     : 'Merge tables for one group. Clearing any merged table restores them as separate tables.',
-                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ],
           ),
         ),
         if (_tableLocksError != null)
-          Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_tableLocksError!, style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12))),
+          Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(_tableLocksError!,
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                      fontSize: 12))),
         if (_loadingTableSettings && _tableLocks.isEmpty)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Center(child: CircularProgressIndicator()))
+          const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()))
         else
           LayoutBuilder(builder: (context, constraints) {
             const spacing = 12.0;
             const tileWidth = 220.0;
-            final cols = ((constraints.maxWidth + spacing) / (tileWidth + spacing)).floor().clamp(1, 8);
+            final cols =
+                ((constraints.maxWidth + spacing) / (tileWidth + spacing))
+                    .floor()
+                    .clamp(1, 8);
             final total = cols * tileWidth + (cols - 1) * spacing;
-            final horizontalPad = ((constraints.maxWidth - total) / 2).clamp(0.0, double.infinity);
+            final horizontalPad = ((constraints.maxWidth - total) / 2)
+                .clamp(0.0, double.infinity);
             return Padding(
               padding: EdgeInsets.symmetric(horizontal: horizontalPad),
               child: Wrap(
@@ -686,25 +793,47 @@ class _OrdersScreenState extends State<OrdersScreen>
   }
 
   Future<void> _editTableCount() async {
-    var draft = (_tableSettings.tableCount <= 0 ? 0 : _tableSettings.tableCount);
-    final saved = await showDialog<int>(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
-      return AlertDialog(
-        title: const Text('Table count'),
-        content: Row(mainAxisSize: MainAxisSize.min, children: [
-          IconButton(onPressed: draft > 1 ? () => setLocal(() => draft--) : null, icon: const Icon(Icons.remove_circle_outline)),
-          Text(draft.toString(), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-          IconButton(onPressed: draft < PosSettings.maxTableCount ? () => setLocal(() => draft++) : null, icon: const Icon(Icons.add_circle_outline)),
-        ]),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, draft), child: const Text('Save'))],
-      );
-    }));
+    var draft =
+        (_tableSettings.tableCount <= 0 ? 0 : _tableSettings.tableCount);
+    final saved = await showDialog<int>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
+              return AlertDialog(
+                title: const Text('Table count'),
+                content: Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                      onPressed:
+                          draft > 1 ? () => setLocal(() => draft--) : null,
+                      icon: const Icon(Icons.remove_circle_outline)),
+                  Text(draft.toString(),
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.w700)),
+                  IconButton(
+                      onPressed: draft < PosSettings.maxTableCount
+                          ? () => setLocal(() => draft++)
+                          : null,
+                      icon: const Icon(Icons.add_circle_outline)),
+                ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Cancel')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, draft),
+                      child: const Text('Save'))
+                ],
+              );
+            }));
     if (saved == null || !mounted) return;
     setState(() => _savingTableSettings = true);
     try {
       final next = _tableSettings.copyWith(tableCount: saved);
       await PosSettingsService.save(next);
       if (!mounted) return;
-      setState(() { _tableSettings = next; _savingTableSettings = false; });
+      setState(() {
+        _tableSettings = next;
+        _savingTableSettings = false;
+      });
     } catch (e) {
       if (!mounted) return;
       setState(() => _savingTableSettings = false);
@@ -713,9 +842,12 @@ class _OrdersScreenState extends State<OrdersScreen>
   }
 
   Widget _buildTableCard(int table, Map<String, dynamic>? lock) {
-    final mergedInto = lock == null ? null : FirebaseService.mergedIntoTableNumber(lock);
-    final merged = lock != null && FirebaseService.tableSessionStatus(lock) == 'merged';
-    final isMergedMember = merged || (mergedInto != null && mergedInto != table);
+    final mergedInto =
+        lock == null ? null : FirebaseService.mergedIntoTableNumber(lock);
+    final merged =
+        lock != null && FirebaseService.tableSessionStatus(lock) == 'merged';
+    final isMergedMember =
+        merged || (mergedInto != null && mergedInto != table);
     Map<String, dynamic>? anchorLock = lock;
     if (isMergedMember && mergedInto != null) {
       for (final l in _tableLocks) {
@@ -727,17 +859,26 @@ class _OrdersScreenState extends State<OrdersScreen>
       }
     }
     final displayLock = anchorLock ?? lock;
-    final status = displayLock == null ? 'available' : FirebaseService.tableSessionStatus(displayLock);
-    final activeOrderId = (displayLock?['activeOrderId'] ?? '').toString().trim();
+    final status = displayLock == null
+        ? 'available'
+        : FirebaseService.tableSessionStatus(displayLock);
+    final activeOrderId =
+        (displayLock?['activeOrderId'] ?? '').toString().trim();
     final activeIds = <String>{
-      ...(((displayLock?['activeOrderIds'] as List?) ?? const []).map((e) => e.toString().trim()).where((e) => e.isNotEmpty)),
+      ...(((displayLock?['activeOrderIds'] as List?) ?? const [])
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)),
       if (activeOrderId.isNotEmpty) activeOrderId,
     };
     final activeCount = activeIds.length;
     final occupied = status == 'occupied';
     final awaitingClear = status == 'awaiting_clear';
-    final mergedGroup = displayLock == null ? const <int>[] : FirebaseService.mergedTableNumbersFromLock(displayLock);
-    final isMergedGroup = isMergedMember || mergedGroup.length > 1 || (lock != null && FirebaseService.isMergedTableLock(lock));
+    final mergedGroup = displayLock == null
+        ? const <int>[]
+        : FirebaseService.mergedTableNumbersFromLock(displayLock);
+    final isMergedGroup = isMergedMember ||
+        mergedGroup.length > 1 ||
+        (lock != null && FirebaseService.isMergedTableLock(lock));
     final scheme = Theme.of(context).colorScheme;
     final color = occupied
         ? scheme.error
@@ -756,8 +897,14 @@ class _OrdersScreenState extends State<OrdersScreen>
                     ? 'Awaiting clear'
                     : 'Available';
     final clearing = _clearingTables.contains(table);
-    final activeLabel = activeOrderId.isEmpty ? '' : (activeOrderId.length > 6 ? activeOrderId.substring(0, 6) : activeOrderId);
-    final groupLabel = mergedGroup.length > 1 ? mergedGroup.join('+') : '${mergedInto ?? table}';
+    final activeLabel = activeOrderId.isEmpty
+        ? ''
+        : (activeOrderId.length > 6
+            ? activeOrderId.substring(0, 6)
+            : activeOrderId);
+    final groupLabel = mergedGroup.length > 1
+        ? mergedGroup.join('+')
+        : '${mergedInto ?? table}';
     final subtitle = isMergedMember
         ? 'Merged into Table ${mergedInto ?? table} ($groupLabel)${activeCount > 0 ? ' · Active orders: $activeCount' : ''}'
         : isMergedGroup
@@ -765,7 +912,10 @@ class _OrdersScreenState extends State<OrdersScreen>
             : activeCount > 0
                 ? 'Active orders: $activeCount${activeLabel.isEmpty ? '' : ' (latest #$activeLabel)'}'
                 : (awaitingClear ? 'No active order' : 'Ready for next guest');
-    final canClear = lock != null && !clearing && activeCount == 0 && (isMergedGroup || awaitingClear || occupied);
+    final canClear = lock != null &&
+        !clearing &&
+        activeCount == 0 &&
+        (isMergedGroup || awaitingClear || occupied);
     final isAvailableForMerge = status == 'available';
     final isAnchor = _mergeMode && _mergeAnchorTable == table;
     final isSelectedMember = _mergeMode && _mergeMemberTables.contains(table);
@@ -788,14 +938,22 @@ class _OrdersScreenState extends State<OrdersScreen>
         borderRadius: BorderRadius.circular(14),
         onTap: _mergeMode
             ? (isMergeSelectable ? () => _handleMergeTap(table, lock) : null)
-            : () => _openTableDetails(table, lock ?? <String, dynamic>{'tableNumber': table, 'status': 'available'}),
+            : () => _openTableDetails(
+                table,
+                lock ??
+                    <String, dynamic>{
+                      'tableNumber': table,
+                      'status': 'available'
+                    }),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: bgColor,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: borderColor, width: (isAnchor || isSelectedMember) ? 2 : 1),
+            border: Border.all(
+                color: borderColor,
+                width: (isAnchor || isSelectedMember) ? 2 : 1),
             boxShadow: isMergeSelectable
                 ? [
                     BoxShadow(
@@ -806,7 +964,8 @@ class _OrdersScreenState extends State<OrdersScreen>
                   ]
                 : null,
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Icon(
                 isAnchor
@@ -814,39 +973,57 @@ class _OrdersScreenState extends State<OrdersScreen>
                     : isSelectedMember
                         ? Icons.link
                         : (isMergedGroup ? Icons.link : Icons.table_restaurant),
-                color: isAnchor ? scheme.primary : (isSelectedMember ? scheme.secondary : color),
+                color: isAnchor
+                    ? scheme.primary
+                    : (isSelectedMember ? scheme.secondary : color),
                 size: 20,
               ),
               const SizedBox(width: 8),
-              Expanded(child: Text('Table ' + table.toString(), style: const TextStyle(fontWeight: FontWeight.w800))),
+              Expanded(
+                  child: Text('Table ' + table.toString(),
+                      style: const TextStyle(fontWeight: FontWeight.w800))),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(color: (isAnchor ? scheme.primary : color).withValues(alpha: 0.14), borderRadius: BorderRadius.circular(999)),
+                decoration: BoxDecoration(
+                    color: (isAnchor ? scheme.primary : color)
+                        .withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(999)),
                 child: Text(
-                  isAnchor ? 'Main' : isSelectedMember ? 'Selected' : label,
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: isAnchor ? scheme.primary : color),
+                  isAnchor
+                      ? 'Main'
+                      : isSelectedMember
+                          ? 'Selected'
+                          : label,
+                  style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: isAnchor ? scheme.primary : color),
                 ),
               ),
             ]),
             const SizedBox(height: 10),
             Text(
-                isAnchor
-                    ? 'Main table. Tap more available tables to merge into this one.'
-                    : isSelectedMember
-                        ? 'Will merge into Table ${_mergeAnchorTable ?? table}. Tap to unselect.'
-                        : subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-              ),
+              isAnchor
+                  ? 'Main table. Tap more available tables to merge into this one.'
+                  : isSelectedMember
+                      ? 'Will merge into Table ${_mergeAnchorTable ?? table}. Tap to unselect.'
+                      : subtitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
             const Spacer(),
             if (!_mergeMode)
               Align(
                 alignment: Alignment.centerRight,
                 child: FilledButton.tonal(
-                  onPressed: canClear ? () => _clearTable(table, lock: lock) : null,
+                  onPressed:
+                      canClear ? () => _clearTable(table, lock: lock) : null,
                   child: clearing
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2))
                       : Text(isMergedGroup ? 'Clear group' : 'Clear'),
                 ),
               )
@@ -858,8 +1035,17 @@ class _OrdersScreenState extends State<OrdersScreen>
                       ? 'Anchor table'
                       : isSelectedMember
                           ? 'Tap to remove'
-                          : (isAvailableForMerge ? (_mergeAnchorTable == null ? 'Tap to set as main' : 'Tap to merge') : 'Not available'),
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: isMergeSelectable ? scheme.primary : scheme.onSurfaceVariant),
+                          : (isAvailableForMerge
+                              ? (_mergeAnchorTable == null
+                                  ? 'Tap to set as main'
+                                  : 'Tap to merge')
+                              : 'Not available'),
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: isMergeSelectable
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant),
                 ),
               ),
           ]),
@@ -914,7 +1100,8 @@ class _OrdersScreenState extends State<OrdersScreen>
       if (!mounted) return;
       setState(_cancelMergeMode);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Merged Tables ${[anchor, ...members].join(', ')}.')),
+        SnackBar(
+            content: Text('Merged Tables ${[anchor, ...members].join(', ')}.')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -925,7 +1112,8 @@ class _OrdersScreenState extends State<OrdersScreen>
 
   void _handleMergeTap(int table, Map<String, dynamic>? lock) {
     if (!_mergeMode || _mergeSubmitting) return;
-    final status = lock == null ? 'available' : FirebaseService.tableSessionStatus(lock);
+    final status =
+        lock == null ? 'available' : FirebaseService.tableSessionStatus(lock);
     if (status != 'available') return;
     setState(() {
       if (_mergeAnchorTable == null) {
@@ -946,27 +1134,49 @@ class _OrdersScreenState extends State<OrdersScreen>
     });
   }
 
-  Future<void> _clearTable(int tableNumber, {Map<String, dynamic>? lock}) async {
-    final mergedGroup = lock == null ? const <int>[] : FirebaseService.mergedTableNumbersFromLock(lock);
-    final merged = (lock != null && FirebaseService.tableSessionStatus(lock) == 'merged') || mergedGroup.length > 1;
-    final groupLabel = mergedGroup.length > 1 ? mergedGroup.join(', ') : '$tableNumber';
-    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
-      title: Text(merged ? 'Clear merged tables' : 'Clear table ' + tableNumber.toString()),
-      content: Text(
-        merged
-            ? 'This clears the merged group (Tables $groupLabel) and restores them as separate available tables. Order history remains saved.'
-            : 'This marks the table as available for the next guest. The order history remains saved.',
-      ),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(merged ? 'Clear merged tables' : 'Clear table'))],
-    ));
+  Future<void> _clearTable(int tableNumber,
+      {Map<String, dynamic>? lock}) async {
+    final mergedGroup = lock == null
+        ? const <int>[]
+        : FirebaseService.mergedTableNumbersFromLock(lock);
+    final merged = (lock != null &&
+            FirebaseService.tableSessionStatus(lock) == 'merged') ||
+        mergedGroup.length > 1;
+    final groupLabel =
+        mergedGroup.length > 1 ? mergedGroup.join(', ') : '$tableNumber';
+    final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: Text(merged
+                  ? 'Clear merged tables'
+                  : 'Clear table ' + tableNumber.toString()),
+              content: Text(
+                merged
+                    ? 'This clears the merged group (Tables $groupLabel) and restores them as separate available tables. Order history remains saved.'
+                    : 'This marks the table as available for the next guest. The order history remains saved.',
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: Text(merged ? 'Clear merged tables' : 'Clear table'))
+              ],
+            ));
     if (confirmed != true || !mounted) return;
     setState(() => _clearingTables.add(tableNumber));
-    try { await ApiService.clearTable(tableNumber); }
-    catch (e) { _showInlineError(e, operationContext: 'order'); }
-    finally { if (mounted) setState(() => _clearingTables.remove(tableNumber)); }
+    try {
+      await ApiService.clearTable(tableNumber);
+    } catch (e) {
+      _showInlineError(e, operationContext: 'order');
+    } finally {
+      if (mounted) setState(() => _clearingTables.remove(tableNumber));
+    }
   }
 
-  Future<void> _openTableDetails(int tableNumber, Map<String, dynamic> lock) async {
+  Future<void> _openTableDetails(
+      int tableNumber, Map<String, dynamic> lock) async {
     final anchor = FirebaseService.mergedIntoTableNumber(lock) ?? tableNumber;
     Map<String, dynamic> resolvedLock = lock;
     var resolvedTable = tableNumber;
@@ -975,13 +1185,17 @@ class _OrdersScreenState extends State<OrdersScreen>
       resolvedTable = anchor;
       for (final l in _tableLocks) {
         final t = FirebaseService.normalizeOrderTableNumber(l['tableNumber']);
-        if (t == anchor) { resolvedLock = l; break; }
+        if (t == anchor) {
+          resolvedLock = l;
+          break;
+        }
       }
     } else if (FirebaseService.isMergedTableLock(lock)) {
       // Anchor of a merged group: keep it, but label clearly.
       resolvedTable = tableNumber;
     }
-    final mergedGroup = FirebaseService.mergedTableNumbersFromLock(resolvedLock);
+    final mergedGroup =
+        FirebaseService.mergedTableNumbersFromLock(resolvedLock);
     await showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
@@ -993,8 +1207,14 @@ class _OrdersScreenState extends State<OrdersScreen>
             displayTableNumber: tableNumber,
             mergedGroup: mergedGroup,
             lock: resolvedLock,
-            onShowOrder: (order) { Navigator.of(ctx).pop(); _showOrderDetails(order); },
-            onClear: () async { Navigator.of(ctx).pop(); await _clearTable(resolvedTable, lock: resolvedLock); },
+            onShowOrder: (order) {
+              Navigator.of(ctx).pop();
+              _showOrderDetails(order);
+            },
+            onClear: () async {
+              Navigator.of(ctx).pop();
+              await _clearTable(resolvedTable, lock: resolvedLock);
+            },
             onAddOrder: () async {
               Navigator.of(ctx).pop();
               await _createOrderForTable(resolvedTable);
@@ -1010,7 +1230,10 @@ class _OrdersScreenState extends State<OrdersScreen>
     final menuResponse = await ApiService.getMenuItems();
     final menuData = menuResponse['data'];
     final menuItems = menuData is List
-        ? menuData.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+        ? menuData
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList()
         : <Map<String, dynamic>>[];
     if (!mounted) return;
     if (menuItems.isEmpty) {
@@ -1023,7 +1246,8 @@ class _OrdersScreenState extends State<OrdersScreen>
     final occupiedTables = <int>{};
     final tablesWithActiveOrders = <int>{};
     for (final lock in _tableLocks) {
-      final table = FirebaseService.normalizeOrderTableNumber(lock['tableNumber']);
+      final table =
+          FirebaseService.normalizeOrderTableNumber(lock['tableNumber']);
       if (table == null) continue;
       final status = FirebaseService.tableSessionStatus(lock);
       if (status != 'available') occupiedTables.add(table);
@@ -1038,7 +1262,8 @@ class _OrdersScreenState extends State<OrdersScreen>
         mergedGroups[anchor] = FirebaseService.mergedTableNumbersFromLock(lock);
       }
     }
-    final resolvedTableNumber = mergedMemberToAnchor[tableNumber] ?? tableNumber;
+    final resolvedTableNumber =
+        mergedMemberToAnchor[tableNumber] ?? tableNumber;
 
     final cart = <String, Map<String, dynamic>>{};
     var creating = false;
@@ -1047,154 +1272,298 @@ class _OrdersScreenState extends State<OrdersScreen>
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(builder: (ctx, setLocal) {
-        final total = cart.values.fold<double>(0.0, (sum, item) => sum + (item['price'] as num).toDouble() * (item['quantity'] as num).toInt());
+        final total = cart.values.fold<double>(
+            0.0,
+            (sum, item) =>
+                sum +
+                (item['price'] as num).toDouble() *
+                    (item['quantity'] as num).toInt());
         return AlertDialog(
-          title: Text('New order - Table $resolvedTableNumber${resolvedTableNumber != tableNumber ? ' (from $tableNumber)' : ''}'),
+          title: Text(
+              'New order - Table $resolvedTableNumber${resolvedTableNumber != tableNumber ? ' (from $tableNumber)' : ''}'),
           content: SizedBox(
             width: 760,
             child: SizedBox(
               height: MediaQuery.of(ctx).size.height * 0.68,
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Add a new order for this table (including occupied/merged tables). Table stays occupied until you clear it. To merge, enter tables like 6,7,8 (first is main).', style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
-                if (localError != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(localError!, style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12))),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: Row(children: [
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                        'Add a new order for this table (including occupied/merged tables). Table stays occupied until you clear it. To merge, enter tables like 6,7,8 (first is main).',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+                    if (localError != null)
+                      Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(localError!,
+                              style: TextStyle(
+                                  color: Theme.of(ctx).colorScheme.error,
+                                  fontSize: 12))),
+                    const SizedBox(height: 10),
                     Expanded(
-                      flex: 3,
-                      child: Builder(builder: (menuCtx) {
-                        final grouped = <String, List<Map<String, dynamic>>>{};
-                        for (final item in menuItems) {
-                          final raw = (item['category'] ?? '').toString().trim();
-                          final cat = raw.isEmpty ? 'Uncategorized' : raw;
-                          grouped.putIfAbsent(cat, () => []).add(item);
-                        }
-                        final categories = grouped.keys.toList()
-                          ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-                        return ListView.builder(
-                          itemCount: categories.length,
-                          itemBuilder: (_, sectionIndex) {
-                            final cat = categories[sectionIndex];
-                            final items = grouped[cat] ?? const <Map<String, dynamic>>[];
-                            return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-                                child: Row(children: [
-                                  Text(cat, style: const TextStyle(fontWeight: FontWeight.w800)),
-                                  const SizedBox(width: 8),
-                                  const Expanded(child: Divider(height: 1)),
-                                ]),
-                              ),
-                              ...items.map((item) {
-                                final id = (item['id'] ?? '').toString();
-                                final name = (item['name'] ?? 'Item').toString();
-                                final price = (item['price'] as num).toDouble();
-                                final available = item['isAvailable'] != false;
-                                final qty = ((cart[id]?['quantity'] as num?)?.toInt() ?? 0);
-                                final itemColor = available ? null : Theme.of(menuCtx).colorScheme.error;
-                                return ListTile(
-                                  dense: true,
-                                  title: Text(name, style: TextStyle(color: itemColor, fontWeight: available ? null : FontWeight.w600)),
-                                  subtitle: Text('\u20b1${price.toStringAsFixed(2)}${available ? '' : ' \u00b7 unavailable'}', style: TextStyle(color: itemColor)),
-                                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                                    IconButton(icon: const Icon(Icons.remove_circle_outline), onPressed: (!available && qty == 0) || qty <= 0 ? null : () => setLocal(() { final next = qty - 1; if (next <= 0) { cart.remove(id); } else { cart[id]!['quantity'] = next; } })),
-                                    Text(qty.toString()),
-                                    IconButton(icon: const Icon(Icons.add_circle_outline), onPressed: !available ? null : () => setLocal(() { cart[id] = {'id': id, 'name': name, 'price': price, 'quantity': qty + 1}; })),
+                      child: Row(children: [
+                        Expanded(
+                          flex: 3,
+                          child: Builder(builder: (menuCtx) {
+                            final grouped =
+                                <String, List<Map<String, dynamic>>>{};
+                            for (final item in menuItems) {
+                              final raw =
+                                  (item['category'] ?? '').toString().trim();
+                              final cat = raw.isEmpty ? 'Uncategorized' : raw;
+                              grouped.putIfAbsent(cat, () => []).add(item);
+                            }
+                            final categories = grouped.keys.toList()
+                              ..sort((a, b) =>
+                                  a.toLowerCase().compareTo(b.toLowerCase()));
+                            return ListView.builder(
+                              itemCount: categories.length,
+                              itemBuilder: (_, sectionIndex) {
+                                final cat = categories[sectionIndex];
+                                final items = grouped[cat] ??
+                                    const <Map<String, dynamic>>[];
+                                return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                            12, 12, 12, 6),
+                                        child: Row(children: [
+                                          Text(cat,
+                                              style: const TextStyle(
+                                                  fontWeight: FontWeight.w800)),
+                                          const SizedBox(width: 8),
+                                          const Expanded(
+                                              child: Divider(height: 1)),
+                                        ]),
+                                      ),
+                                      ...items.map((item) {
+                                        final id =
+                                            (item['id'] ?? '').toString();
+                                        final name =
+                                            (item['name'] ?? 'Item').toString();
+                                        final price =
+                                            (item['price'] as num).toDouble();
+                                        final available =
+                                            item['isAvailable'] != false;
+                                        final qty =
+                                            ((cart[id]?['quantity'] as num?)
+                                                    ?.toInt() ??
+                                                0);
+                                        final itemColor = available
+                                            ? null
+                                            : Theme.of(menuCtx)
+                                                .colorScheme
+                                                .error;
+                                        return ListTile(
+                                          dense: true,
+                                          title: Text(name,
+                                              style: TextStyle(
+                                                  color: itemColor,
+                                                  fontWeight: available
+                                                      ? null
+                                                      : FontWeight.w600)),
+                                          subtitle: Text(
+                                              '\u20b1${price.toStringAsFixed(2)}${available ? '' : ' \u00b7 unavailable'}',
+                                              style:
+                                                  TextStyle(color: itemColor)),
+                                          trailing: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                IconButton(
+                                                    icon: const Icon(Icons
+                                                        .remove_circle_outline),
+                                                    onPressed: (!available &&
+                                                                qty == 0) ||
+                                                            qty <= 0
+                                                        ? null
+                                                        : () => setLocal(() {
+                                                              final next =
+                                                                  qty - 1;
+                                                              if (next <= 0) {
+                                                                cart.remove(id);
+                                                              } else {
+                                                                cart[id]![
+                                                                        'quantity'] =
+                                                                    next;
+                                                              }
+                                                            })),
+                                                Text(qty.toString()),
+                                                IconButton(
+                                                    icon: const Icon(Icons
+                                                        .add_circle_outline),
+                                                    onPressed: !available
+                                                        ? null
+                                                        : () => setLocal(() {
+                                                              cart[id] = {
+                                                                'id': id,
+                                                                'name': name,
+                                                                'price': price,
+                                                                'quantity':
+                                                                    qty + 1
+                                                              };
+                                                            })),
+                                              ]),
+                                        );
+                                      }),
+                                    ]);
+                              },
+                            );
+                          }),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                                border: Border.all(
+                                    color: Theme.of(ctx)
+                                        .colorScheme
+                                        .outlineVariant),
+                                borderRadius: BorderRadius.circular(12)),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text('Order items',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w700)),
+                                  const SizedBox(height: 8),
+                                  Expanded(
+                                    child: cart.isEmpty
+                                        ? const Center(
+                                            child: Text('No items selected'))
+                                        : ListView(
+                                            children: cart.values.map((item) {
+                                            final qty =
+                                                (item['quantity'] as num)
+                                                    .toInt();
+                                            final price = (item['price'] as num)
+                                                .toDouble();
+                                            return Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      vertical: 4),
+                                              child: Row(children: [
+                                                Expanded(
+                                                    child: Text(qty.toString() +
+                                                        ' x ' +
+                                                        (item['name'] ?? '')
+                                                            .toString())),
+                                                Text(
+                                                    '₱${(qty * price).toStringAsFixed(2)}'),
+                                              ]),
+                                            );
+                                          }).toList()),
+                                  ),
+                                  const Divider(),
+                                  Row(children: [
+                                    const Expanded(
+                                        child: Text('Total',
+                                            style: TextStyle(
+                                                fontWeight: FontWeight.w700))),
+                                    Text('₱${total.toStringAsFixed(2)}',
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.w800))
                                   ]),
-                                );
-                              }),
-                            ]);
-                          },
-                        );
-                      }),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(border: Border.all(color: Theme.of(ctx).colorScheme.outlineVariant), borderRadius: BorderRadius.circular(12)),
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          const Text('Order items', style: TextStyle(fontWeight: FontWeight.w700)),
-                          const SizedBox(height: 8),
-                          Expanded(
-                            child: cart.isEmpty
-                                ? const Center(child: Text('No items selected'))
-                                : ListView(children: cart.values.map((item) {
-                                    final qty = (item['quantity'] as num).toInt();
-                                    final price = (item['price'] as num).toDouble();
-                                    return Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 4),
-                                      child: Row(children: [
-                                        Expanded(child: Text(qty.toString() + ' x ' + (item['name'] ?? '').toString())),
-                                        Text('₱${(qty * price).toStringAsFixed(2)}'),
-                                      ]),
-                                    );
-                                  }).toList()),
+                                ]),
                           ),
-                          const Divider(),
-                          Row(children: [const Expanded(child: Text('Total', style: TextStyle(fontWeight: FontWeight.w700))), Text('₱${total.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.w800))]),
-                        ]),
-                      ),
+                        ),
+                      ]),
                     ),
                   ]),
-                ),
-              ]),
             ),
           ),
           actions: [
-            TextButton(onPressed: creating ? null : () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            TextButton(
+                onPressed: creating ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel')),
             FilledButton.icon(
-              onPressed: creating || cart.isEmpty ? null : () async {
-                setLocal(() { creating = true; localError = null; });
-                try {
-                  final finalization = await showOrderFinalizationDialog(
-                    context,
-                    totalAmount: total,
-                    gcashConfig: GcashPaymentConfig(
-                      enabled: tableSettings.gcashEnabled,
-                      accountName: tableSettings.gcashAccountName,
-                      accountNumber: tableSettings.gcashAccountNumber,
-                      qrBase64: tableSettings.gcashQrBase64,
-                    ),
-                    tableSelection: OrderTableSelection(
-                      enabled: tableSettings.tableSelectionEnabled,
-                      tableCount: tableSettings.tableCount,
-                      occupiedTables: occupiedTables,
-                      tablesWithActiveOrders: tablesWithActiveOrders,
-                      mergedMemberToAnchor: mergedMemberToAnchor,
-                      mergedGroups: mergedGroups,
-                      initialTableNumber: resolvedTableNumber,
-                      allowOccupiedSelection: true,
-                      lockTableSelection: true,
-                    ),
-                  );
-                  if (finalization == null) { setLocal(() => creating = false); return; }
-                  final orderItems = cart.values.map((item) => {'id': item['id'], 'name': item['name'], 'price': item['price'], 'quantity': item['quantity']}).toList();
-                  final created = await ApiService.createOrder(
-                    items: orderItems,
-                    paymentMethod: finalization.payment.method,
-                    completeNow: false,
-                    amountReceived: finalization.payment.amountReceived,
-                    change: finalization.payment.change,
-                    referenceNumber: finalization.payment.referenceNumber,
-                    paymentStatus: finalization.payment.paymentStatus,
-                    tableNumber: finalization.tableNumber ?? resolvedTableNumber,
-                  );
-                  _autoPrintKitchenTicket(
-                    order: (created['data'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{},
-                    items: orderItems,
-                    tableNumber: finalization.tableNumber ?? resolvedTableNumber,
-                  );
-                  if (!mounted) return;
-                  Navigator.of(ctx).pop();
-                  final createdTable = finalization.tableNumber ?? resolvedTableNumber;
-                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Order created for Table $createdTable.')));
-                } catch (e) {
-                  setLocal(() { creating = false; localError = ErrorMessageHelper.getUserFriendlyMessage(e, operationContext: 'order'); });
-                }
-              },
-              icon: creating ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.add_shopping_cart),
+              onPressed: creating || cart.isEmpty
+                  ? null
+                  : () async {
+                      setLocal(() {
+                        creating = true;
+                        localError = null;
+                      });
+                      try {
+                        final finalization = await showOrderFinalizationDialog(
+                          context,
+                          totalAmount: total,
+                          gcashConfig: GcashPaymentConfig(
+                            enabled: tableSettings.gcashEnabled,
+                            accountName: tableSettings.gcashAccountName,
+                            accountNumber: tableSettings.gcashAccountNumber,
+                            qrBase64: tableSettings.gcashQrBase64,
+                          ),
+                          tableSelection: OrderTableSelection(
+                            enabled: tableSettings.tableSelectionEnabled,
+                            tableCount: tableSettings.tableCount,
+                            occupiedTables: occupiedTables,
+                            tablesWithActiveOrders: tablesWithActiveOrders,
+                            mergedMemberToAnchor: mergedMemberToAnchor,
+                            mergedGroups: mergedGroups,
+                            initialTableNumber: resolvedTableNumber,
+                            allowOccupiedSelection: true,
+                            lockTableSelection: true,
+                          ),
+                        );
+                        if (finalization == null) {
+                          setLocal(() => creating = false);
+                          return;
+                        }
+                        final orderItems = cart.values
+                            .map((item) => {
+                                  'id': item['id'],
+                                  'name': item['name'],
+                                  'price': item['price'],
+                                  'quantity': item['quantity']
+                                })
+                            .toList();
+                        final created = await ApiService.createOrder(
+                          items: orderItems,
+                          paymentMethod: finalization.payment.method,
+                          completeNow: false,
+                          amountReceived: finalization.payment.amountReceived,
+                          change: finalization.payment.change,
+                          referenceNumber: finalization.payment.referenceNumber,
+                          paymentStatus: finalization.payment.paymentStatus,
+                          tableNumber:
+                              finalization.tableNumber ?? resolvedTableNumber,
+                        );
+                        _autoPrintKitchenTicket(
+                          order: (created['data'] as Map?)
+                                  ?.cast<String, dynamic>() ??
+                              <String, dynamic>{},
+                          items: orderItems,
+                          tableNumber:
+                              finalization.tableNumber ?? resolvedTableNumber,
+                        );
+                        if (!mounted) return;
+                        Navigator.of(ctx).pop();
+                        final createdTable =
+                            finalization.tableNumber ?? resolvedTableNumber;
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(
+                                'Order created for Table $createdTable.')));
+                      } catch (e) {
+                        setLocal(() {
+                          creating = false;
+                          localError =
+                              ErrorMessageHelper.getUserFriendlyMessage(e,
+                                  operationContext: 'order');
+                        });
+                      }
+                    },
+              icon: creating
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.add_shopping_cart),
               label: const Text('Create order'),
             ),
           ],
@@ -1202,6 +1571,7 @@ class _OrdersScreenState extends State<OrdersScreen>
       }),
     );
   }
+
   Widget _buildHistoryError() {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 24),
@@ -1298,28 +1668,25 @@ class _OrdersScreenState extends State<OrdersScreen>
                 ),
                 const SizedBox(height: 8),
                 for (final order in _incomplete)
-                  IncompleteOrderRow(
-                    orderId: (order['id'] ?? '').toString(),
-                    total: (order['totalAmount'] as num?)?.toDouble() ?? 0.0,
-                    dateText: _relativeDayText(_createdAtOf(order)),
-                    isCompleting: _completingOrderId == (order['id'] ?? ''),
-                    onTap: () => _showOrderDetails(order),
-                    onComplete: () =>
-                        _completeIncomplete((order['id'] ?? '').toString()),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _OrderRow(
+                      order: order,
+                      showDate: true,
+                      showCreator: true,
+                      autoVoidAfterHours:
+                          _tableSettings.orderAutoVoidAfterHours,
+                      autoVoidWarningMinutes:
+                          _tableSettings.orderAutoVoidWarningMinutes,
+                      isCompleting: _completingOrderId == (order['id'] ?? ''),
+                      onTap: () => _showOrderDetails(order),
+                      onComplete: () =>
+                          _completeIncomplete((order['id'] ?? '').toString()),
+                    ),
                   ),
               ],
             ),
     );
-  }
-
-  static String _relativeDayText(DateTime? createdAt) {
-    if (createdAt == null) return 'Unknown date';
-    final now = DateTime.now();
-    final days = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(createdAt.year, createdAt.month, createdAt.day))
-        .inDays;
-    if (days <= 0) return 'Today';
-    return days == 1 ? 'Yesterday' : '$days days ago';
   }
 
   Widget _buildHistoryRangeBar() {
@@ -1549,6 +1916,10 @@ class _OrdersScreenState extends State<OrdersScreen>
                             order: order,
                             showDate: true,
                             showCreator: widget.isAdmin,
+                            autoVoidAfterHours:
+                                _tableSettings.orderAutoVoidAfterHours,
+                            autoVoidWarningMinutes:
+                                _tableSettings.orderAutoVoidWarningMinutes,
                             onTap: () => _showOrderDetails(order),
                           ),
                         ),
@@ -1703,6 +2074,10 @@ class _OrdersScreenState extends State<OrdersScreen>
                         child: _OrderRow(
                           order: order,
                           showCreator: widget.isAdmin,
+                          autoVoidAfterHours:
+                              _tableSettings.orderAutoVoidAfterHours,
+                          autoVoidWarningMinutes:
+                              _tableSettings.orderAutoVoidWarningMinutes,
                           onTap: () => _showOrderDetails(order),
                         ),
                       ),
@@ -1738,6 +2113,18 @@ class _OrdersScreenState extends State<OrdersScreen>
     final normalizedStatus = status.trim().toLowerCase();
     final isActive = FirebaseService.isActiveOrderStatus(normalizedStatus);
     final isCompleted = normalizedStatus == 'completed';
+    final autoVoidDeadline = OrderAutoVoidPolicy.deadline(
+      _createdAtOf(order),
+      _tableSettings.orderAutoVoidAfterHours,
+    );
+    final autoVoidWarningStartsAt = OrderAutoVoidPolicy.warningStartsAt(
+      createdAt: _createdAtOf(order),
+      afterHours: _tableSettings.orderAutoVoidAfterHours,
+      warningMinutes: _tableSettings.orderAutoVoidWarningMinutes,
+    );
+    final autoVoidTicker =
+        Stream<int>.periodic(const Duration(seconds: 1), (tick) => tick)
+            .asBroadcastStream();
     final createdByName = (order['createdByName'] ?? '').toString().trim();
 
     final paymentMethod = (order['paymentMethod'] ?? '').toString().trim();
@@ -1747,7 +2134,9 @@ class _OrdersScreenState extends State<OrdersScreen>
     final changeDue = (order['change'] as num?)?.toDouble();
     final hasPaymentDetails = !isActive &&
         paymentMethod.isNotEmpty &&
-        (paymentStatus.isNotEmpty || referenceNumber.isNotEmpty || amountReceived != null);
+        (paymentStatus.isNotEmpty ||
+            referenceNumber.isNotEmpty ||
+            amountReceived != null);
     final paymentStatusLabel = paymentStatus.isEmpty
         ? ''
         : ' - ${paymentStatus[0].toUpperCase()}${paymentStatus.substring(1)}';
@@ -1768,14 +2157,17 @@ class _OrdersScreenState extends State<OrdersScreen>
       builder: (dialogContext) {
         final prepared = <int, bool>{
           for (var i = 0; i < items.length; i++)
-            i: FirebaseService.orderItemServedQty(items[i]) >= FirebaseService.orderItemQuantity(items[i]),
+            i: FirebaseService.orderItemServedQty(items[i]) >=
+                FirebaseService.orderItemQuantity(items[i]),
         };
         var savingIndex = -1;
         var checkingAll = false;
         var completing = false;
 
         return StatefulBuilder(builder: (context, setDialogState) {
-          final allPrepared = items.isEmpty || List.generate(items.length, (i) => i).every((i) => prepared[i] == true);
+          final allPrepared = items.isEmpty ||
+              List.generate(items.length, (i) => i)
+                  .every((i) => prepared[i] == true);
 
           Future<void> setPrepared(int index, bool value) async {
             if (savingIndex != -1 || checkingAll || completing) return;
@@ -1797,14 +2189,18 @@ class _OrdersScreenState extends State<OrdersScreen>
 
           Future<void> checkAll() async {
             if (checkingAll || completing || allPrepared) return;
-            final indexes = <int>[for (var i = 0; i < items.length; i++) if (prepared[i] != true) i];
+            final indexes = <int>[
+              for (var i = 0; i < items.length; i++)
+                if (prepared[i] != true) i
+            ];
             if (indexes.isEmpty) return;
             setDialogState(() {
               checkingAll = true;
               for (final i in indexes) prepared[i] = true;
             });
             try {
-              await ApiService.setOrderItemsPrepared(id, indexes, prepared: true);
+              await ApiService.setOrderItemsPrepared(id, indexes,
+                  prepared: true);
             } catch (e) {
               if (dialogContext.mounted) {
                 setDialogState(() {
@@ -1813,18 +2209,31 @@ class _OrdersScreenState extends State<OrdersScreen>
               }
               if (mounted) _showInlineError(e, operationContext: 'order');
             } finally {
-              if (dialogContext.mounted) setDialogState(() => checkingAll = false);
+              if (dialogContext.mounted)
+                setDialogState(() => checkingAll = false);
             }
           }
 
           Future<void> complete() async {
             if (completing || !allPrepared) return;
+            if (autoVoidDeadline != null &&
+                !DateTime.now().isBefore(autoVoidDeadline)) {
+              _showInlineError(
+                'This order has reached its automatic void time.',
+                operationContext: 'order',
+              );
+              return;
+            }
             setDialogState(() => completing = true);
             var printReceipt = false;
             GcashPaymentConfig gcashConfig = const GcashPaymentConfig();
+            final isCreatedToday =
+                DateUtils.isSameDay(_createdAtOf(order), DateTime.now());
             try {
               final settings = await PosSettingsService.load();
-              printReceipt = settings.receiptPrintingEnabled && settings.autoPrintReceiptEnabled;
+              printReceipt = isCreatedToday &&
+                  settings.receiptPrintingEnabled &&
+                  settings.autoPrintReceiptEnabled;
               gcashConfig = GcashPaymentConfig(
                 enabled: settings.gcashEnabled,
                 accountName: settings.gcashAccountName,
@@ -1843,28 +2252,41 @@ class _OrdersScreenState extends State<OrdersScreen>
 
             PaymentDetails? details;
             final hasCapturedPayment = paymentMethod.trim().isNotEmpty &&
-                (paymentStatus.trim().isNotEmpty || amountReceived != null || referenceNumber.trim().isNotEmpty);
+                (paymentStatus.trim().isNotEmpty ||
+                    amountReceived != null ||
+                    referenceNumber.trim().isNotEmpty);
             if (hasCapturedPayment) {
               final confirm = await showDialog<bool>(
                 context: dialogContext,
                 builder: (ctx) => AlertDialog(
                   title: const Text('Complete order'),
-                  content: Text('Use captured payment: ${paymentMethodLabel(paymentMethod)}' + (paymentStatus.trim().isEmpty ? '' : ' (${paymentStatus.trim()})') + '. This will deduct inventory.'),
+                  content: Text(
+                      'Use captured payment: ${paymentMethodLabel(paymentMethod)}' +
+                          (paymentStatus.trim().isEmpty
+                              ? ''
+                              : ' (${paymentStatus.trim()})') +
+                          '. This will deduct inventory.'),
                   actions: [
-                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-                    FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Complete')),
+                    TextButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('Complete')),
                   ],
                 ),
               );
               if (confirm != true) {
-                if (dialogContext.mounted) setDialogState(() => completing = false);
+                if (dialogContext.mounted)
+                  setDialogState(() => completing = false);
                 return;
               }
               details = PaymentDetails(
                 method: paymentMethod,
                 amountReceived: amountReceived,
                 change: changeDue,
-                referenceNumber: referenceNumber.isEmpty ? null : referenceNumber,
+                referenceNumber:
+                    referenceNumber.isEmpty ? null : referenceNumber,
                 paymentStatus: paymentStatus.isEmpty ? 'paid' : paymentStatus,
               );
             } else {
@@ -1875,34 +2297,84 @@ class _OrdersScreenState extends State<OrdersScreen>
               );
             }
             if (details == null) {
-              if (dialogContext.mounted) setDialogState(() => completing = false);
+              if (dialogContext.mounted)
+                setDialogState(() => completing = false);
+              return;
+            }
+            final paymentDetails = details;
+            if (autoVoidDeadline != null &&
+                !DateTime.now().isBefore(autoVoidDeadline)) {
+              if (dialogContext.mounted) {
+                setDialogState(() => completing = false);
+              }
+              if (mounted) {
+                _showInlineError(
+                  'This order has reached its automatic void time.',
+                  operationContext: 'order',
+                );
+              }
               return;
             }
             try {
-              await ApiService.completeOrder(
+              final completion = await ApiService.completeOrder(
                 id,
-                paymentMethod: details.method,
-                amountReceived: details.amountReceived,
-                change: details.change,
-                referenceNumber: details.referenceNumber,
-                paymentStatus: details.paymentStatus,
+                paymentMethod: paymentDetails.method,
+                amountReceived: paymentDetails.amountReceived,
+                change: paymentDetails.change,
+                referenceNumber: paymentDetails.referenceNumber,
+                paymentStatus: paymentDetails.paymentStatus,
               );
+              _requireCompletedOrderResponse(completion);
               await SoundService.playOrderCompleted();
               if (!mounted) return;
+              final completedAt = DateTime.now();
+              setState(() {
+                _history = _history.map((cachedOrder) {
+                  if ((cachedOrder['id'] ?? '').toString() != id) {
+                    return cachedOrder;
+                  }
+                  return {
+                    ...cachedOrder,
+                    'status': 'completed',
+                    'completedAt': completedAt,
+                    'updatedAt': completedAt,
+                    'paymentMethod': paymentDetails.method,
+                    if (paymentDetails.amountReceived != null)
+                      'amountReceived': paymentDetails.amountReceived,
+                    if (paymentDetails.change != null)
+                      'change': paymentDetails.change,
+                    if (paymentDetails.referenceNumber != null)
+                      'referenceNumber': paymentDetails.referenceNumber,
+                    'paymentStatus': paymentDetails.paymentStatus,
+                  };
+                }).toList();
+                _incomplete = _incomplete
+                    .where((cachedOrder) =>
+                        (cachedOrder['id'] ?? '').toString() != id)
+                    .toList();
+              });
               Navigator.of(dialogContext).pop();
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order completed successfully.')));
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text('Order completed successfully.')));
               if (printReceipt) {
-                unawaited(_printCompletedOrderReceipt(orderId: id, order: order, total: total, details: details));
+                unawaited(_printCompletedOrderReceipt(
+                    orderId: id,
+                    order: order,
+                    total: total,
+                    details: paymentDetails));
               }
             } catch (e) {
-              if (dialogContext.mounted) setDialogState(() => completing = false);
+              if (dialogContext.mounted)
+                setDialogState(() => completing = false);
               if (!mounted) return;
               _showInlineError(e, operationContext: 'order');
             }
           }
 
           return AlertDialog(
-            title: Text(id.isEmpty ? 'Order Details' : 'Order #${id.substring(0, id.length > 8 ? 8 : id.length)}'),
+            title: Text(id.isEmpty
+                ? 'Order Details'
+                : 'Order #${id.substring(0, id.length > 8 ? 8 : id.length)}'),
             content: SizedBox(
               width: 460,
               child: SingleChildScrollView(
@@ -1910,38 +2382,100 @@ class _OrdersScreenState extends State<OrdersScreen>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Status: ${status.toUpperCase()}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                    Text('Status: ${status.toUpperCase()}',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
                     const SizedBox(height: 8),
                     Text('₱${total.toStringAsFixed(2)}'),
                     if (hasPaymentDetails) ...[
                       const SizedBox(height: 4),
-                      Text('Payment: ${paymentMethodLabel(paymentMethod)}$paymentStatusLabel'),
-                      if (referenceNumber.isNotEmpty) ...[const SizedBox(height: 4), Text('Reference #: $referenceNumber')],
-                      if (amountReceived != null) ...[const SizedBox(height: 4), Text('₱${amountReceived.toStringAsFixed(2)}')],
-                      if (changeDue != null) ...[const SizedBox(height: 4), Text('₱${changeDue.toStringAsFixed(2)}')],
+                      Text(
+                          'Payment: ${paymentMethodLabel(paymentMethod)}$paymentStatusLabel'),
+                      if (referenceNumber.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text('Reference #: $referenceNumber')
+                      ],
+                      if (amountReceived != null) ...[
+                        const SizedBox(height: 4),
+                        Text('₱${amountReceived.toStringAsFixed(2)}')
+                      ],
+                      if (changeDue != null) ...[
+                        const SizedBox(height: 4),
+                        Text('₱${changeDue.toStringAsFixed(2)}')
+                      ],
                     ],
-                    if (formattedDate != null) ...[const SizedBox(height: 4), Text('Created: $formattedDate')],
-                    if (createdByName.isNotEmpty) ...[const SizedBox(height: 4), Text('Created by: $createdByName')],
+                    if (formattedDate != null) ...[
+                      const SizedBox(height: 4),
+                      Text('Created: $formattedDate')
+                    ],
+                    if (createdByName.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text('Created by: $createdByName')
+                    ],
+                    if (isActive && autoVoidDeadline != null)
+                      StreamBuilder<int>(
+                        stream: autoVoidTicker,
+                        initialData: 0,
+                        builder: (context, snapshot) {
+                          final now = DateTime.now();
+                          if (autoVoidWarningStartsAt != null &&
+                              now.isBefore(autoVoidWarningStartsAt)) {
+                            return const SizedBox.shrink();
+                          }
+                          final remaining = autoVoidDeadline.difference(now);
+                          final message = remaining.isNegative
+                              ? 'Automatic void is processing.'
+                              : 'Automatically voids in ${OrderAutoVoidPolicy.remainingText(autoVoidDeadline, now: now)}';
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              message,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     if (_waitTimeText(order) != null) ...[
                       const SizedBox(height: 4),
-                      Text(_waitTimeText(order)!, style: TextStyle(fontWeight: FontWeight.w600, color: isCompleted ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.error)),
+                      Text(_waitTimeText(order)!,
+                          style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: isCompleted
+                                  ? Theme.of(context).colorScheme.primary
+                                  : Theme.of(context).colorScheme.error)),
                     ],
                     const SizedBox(height: 16),
                     Row(children: [
-                      const Expanded(child: Text('Items:', style: TextStyle(fontWeight: FontWeight.bold))),
+                      const Expanded(
+                          child: Text('Items:',
+                              style: TextStyle(fontWeight: FontWeight.bold))),
                       if (isActive)
                         TextButton.icon(
-                          onPressed: allPrepared || checkingAll || completing ? null : checkAll,
-                          icon: checkingAll ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.done_all, size: 18),
+                          onPressed: allPrepared || checkingAll || completing
+                              ? null
+                              : checkAll,
+                          icon: checkingAll
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.done_all, size: 18),
                           label: const Text('Check all items'),
                         ),
                     ]),
                     const SizedBox(height: 8),
                     ...List.generate(items.length, (index) {
                       final item = items[index];
-                      final name = (item is Map ? (item['name'] ?? 'Unknown').toString() : 'Unknown');
+                      final name = (item is Map
+                          ? (item['name'] ?? 'Unknown').toString()
+                          : 'Unknown');
                       final qty = (item is Map ? (item['quantity'] ?? 1) : 1);
-                      final price = (item is Map ? (item['price'] as num).toDouble() : 0.0);
+                      final price = (item is Map
+                          ? (item['price'] as num).toDouble()
+                          : 0.0);
                       final isPrepared = prepared[index] == true;
                       return Padding(
                         padding: const EdgeInsets.symmetric(vertical: 2),
@@ -1949,22 +2483,46 @@ class _OrdersScreenState extends State<OrdersScreen>
                           if (isActive)
                             Checkbox(
                               value: isPrepared,
-                              onChanged: (savingIndex != -1 || checkingAll || completing)
+                              onChanged: (savingIndex != -1 ||
+                                      checkingAll ||
+                                      completing)
                                   ? null
                                   : (v) => setPrepared(index, v == true),
                             )
                           else
-                            Icon(isPrepared ? Icons.check_circle : Icons.radio_button_unchecked, size: 18, color: isPrepared ? AppTheme.sageSuccess : Theme.of(context).colorScheme.outline),
+                            Icon(
+                                isPrepared
+                                    ? Icons.check_circle
+                                    : Icons.radio_button_unchecked,
+                                size: 18,
+                                color: isPrepared
+                                    ? AppTheme.sageSuccess
+                                    : Theme.of(context).colorScheme.outline),
                           const SizedBox(width: 6),
-                          Expanded(child: Text('$qty x $name', style: TextStyle(decoration: isPrepared ? TextDecoration.lineThrough : null, color: isPrepared ? Theme.of(context).colorScheme.onSurfaceVariant : null))),
-                          Text('₱${(price * (qty is num ? qty.toDouble() : 1.0)).toStringAsFixed(2)}'),
+                          Expanded(
+                              child: Text('$qty x $name',
+                                  style: TextStyle(
+                                      decoration: isPrepared
+                                          ? TextDecoration.lineThrough
+                                          : null,
+                                      color: isPrepared
+                                          ? Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant
+                                          : null))),
+                          Text(
+                              '₱${(price * (qty is num ? qty.toDouble() : 1.0)).toStringAsFixed(2)}'),
                         ]),
                       );
                     }),
                     if (isActive && !allPrepared)
                       Padding(
                         padding: const EdgeInsets.only(top: 10),
-                        child: Text('Check all items before completing this order.', style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error)),
+                        child: Text(
+                            'Check all items before completing this order.',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(context).colorScheme.error)),
                       ),
                   ],
                 ),
@@ -1972,46 +2530,97 @@ class _OrdersScreenState extends State<OrdersScreen>
             ),
             actions: [
               if (isActive) ...[
-                FilledButton.icon(
-                  onPressed: (!allPrepared || completing) ? null : complete,
-                  icon: completing ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.check_circle),
-                  label: const Text('Complete'),
-                  style: FilledButton.styleFrom(backgroundColor: AppTheme.sageSuccess, foregroundColor: AppTheme.sageNavy),
-                ),
-                FilledButton.icon(
-                  onPressed: completing ? null : () { Navigator.of(dialogContext).pop(); _showEditOrderDialog(order); },
-                  icon: const Icon(Icons.edit),
-                  label: const Text('Edit'),
-                  style: FilledButton.styleFrom(backgroundColor: AppTheme.sageBlue),
-                ),
-                FilledButton.icon(
-                  onPressed: completing ? null : () async {
-                    final controller = TextEditingController();
-                    final confirmed = await showDialog<bool>(
-                      context: dialogContext,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text('Void Order'),
-                        content: TextField(controller: controller, decoration: const InputDecoration(labelText: 'Reason (optional)', hintText: 'Enter reason for voiding'), maxLines: 2),
-                        actions: [
-                          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Cancel')),
-                          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), style: FilledButton.styleFrom(backgroundColor: Colors.red), child: const Text('Void')),
-                        ],
+                StreamBuilder<int>(
+                  stream: autoVoidTicker,
+                  initialData: 0,
+                  builder: (context, snapshot) {
+                    final expired = autoVoidDeadline != null &&
+                        !DateTime.now().isBefore(autoVoidDeadline);
+                    return FilledButton.icon(
+                      onPressed: (!allPrepared || completing || expired)
+                          ? null
+                          : complete,
+                      icon: completing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Icon(Icons.check_circle),
+                      label: const Text('Complete'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.sageSuccess,
+                        foregroundColor: AppTheme.sageNavy,
                       ),
                     );
-                    if (confirmed != true) { controller.dispose(); return; }
-                    try {
-                      await ApiService.voidOrder(id, reason: controller.text);
-                      if (!mounted) return;
-                      Navigator.of(dialogContext).pop();
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Order voided successfully.')));
-                    } catch (e) {
-                      if (dialogContext.mounted) Navigator.of(dialogContext).pop();
-                      if (!mounted) return;
-                      _showInlineError(e, operationContext: 'order');
-                    } finally {
-                      controller.dispose();
-                    }
                   },
+                ),
+                FilledButton.icon(
+                  onPressed: completing
+                      ? null
+                      : () {
+                          Navigator.of(dialogContext).pop();
+                          _showEditOrderDialog(order);
+                        },
+                  icon: const Icon(Icons.edit),
+                  label: const Text('Edit'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.sageBlue),
+                ),
+                FilledButton.icon(
+                  onPressed: completing
+                      ? null
+                      : () async {
+                          final controller = TextEditingController();
+                          final confirmed = await showDialog<bool>(
+                            context: dialogContext,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Void Order'),
+                              content: TextField(
+                                  controller: controller,
+                                  decoration: const InputDecoration(
+                                      labelText: 'Reason (optional)',
+                                      hintText: 'Enter reason for voiding'),
+                                  maxLines: 2),
+                              actions: [
+                                TextButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(false),
+                                    child: const Text('Cancel')),
+                                FilledButton(
+                                    onPressed: () =>
+                                        Navigator.of(ctx).pop(true),
+                                    style: FilledButton.styleFrom(
+                                        backgroundColor: Colors.red),
+                                    child: const Text('Void')),
+                              ],
+                            ),
+                          );
+                          if (confirmed != true) {
+                            controller.dispose();
+                            return;
+                          }
+                          try {
+                            await ApiService.voidOrder(id,
+                                reason: controller.text);
+                            if (!mounted) return;
+                            Navigator.of(dialogContext).pop();
+                            ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                    content:
+                                        Text('Order voided successfully.')));
+                          } catch (e) {
+                            if (dialogContext.mounted)
+                              Navigator.of(dialogContext).pop();
+                            if (!mounted) return;
+                            _showInlineError(e, operationContext: 'order');
+                          } finally {
+                            controller.dispose();
+                          }
+                        },
                   icon: const Icon(Icons.cancel),
                   label: const Text('Void'),
                   style: FilledButton.styleFrom(backgroundColor: Colors.red),
@@ -2020,7 +2629,8 @@ class _OrdersScreenState extends State<OrdersScreen>
               TextButton.icon(
                 onPressed: () {
                   Navigator.of(dialogContext).pop();
-                  unawaited(_printKitchenTicketForOrder(orderId: id, order: order));
+                  unawaited(
+                      _printKitchenTicketForOrder(orderId: id, order: order));
                 },
                 icon: const Icon(Icons.restaurant_menu_outlined),
                 label: const Text('Print kitchen ticket'),
@@ -2029,12 +2639,19 @@ class _OrdersScreenState extends State<OrdersScreen>
                 TextButton.icon(
                   onPressed: () {
                     Navigator.of(dialogContext).pop();
-                    unawaited(_printCompletedOrderReceipt(orderId: id, order: order, total: total, details: null));
+                    unawaited(_printCompletedOrderReceipt(
+                        orderId: id,
+                        order: order,
+                        total: total,
+                        details: null,
+                        force: true));
                   },
                   icon: const Icon(Icons.print_outlined),
                   label: const Text('Print Receipt'),
                 ),
-              TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Close')),
+              TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('Close')),
             ],
           );
         });
@@ -2154,6 +2771,7 @@ class _OrdersScreenState extends State<OrdersScreen>
     required Map<String, dynamic> order,
     required double total,
     required PaymentDetails? details,
+    bool force = false,
   }) async {
     var settings = const PosSettings();
     try {
@@ -2169,7 +2787,9 @@ class _OrdersScreenState extends State<OrdersScreen>
       return;
     }
 
-    final printer = await PrinterAvailabilityService.resolve();
+    final printer = await ReceiptPrinterService.counterAvailability(
+      settings: settings,
+    );
     if (!printer.available) {
       _showInlineError('Printer unavailable: ${printer.message}');
       return;
@@ -2193,6 +2813,8 @@ class _OrdersScreenState extends State<OrdersScreen>
           (order['paymentStatus'] ?? 'paid').toString(),
       createdAt: _createdAtOf(order) ?? DateTime.now(),
       footer: settings.receiptFooter,
+      customerName: (order['customerName'] ?? '').toString().trim(),
+      force: force,
     );
     if (!mounted) return;
     if (result.printed) {
@@ -2538,7 +3160,9 @@ String? _staticWaitText(Map<String, dynamic> order) {
   if (createdAt == null) return null;
   final status = (order['status'] ?? '').toString().trim().toLowerCase();
   final isCompleted = status == 'completed';
-  final end = isCompleted ? (_OrdersScreenState._completionTimeOf(order) ?? DateTime.now()) : DateTime.now();
+  final end = isCompleted
+      ? (_OrdersScreenState._completionTimeOf(order) ?? DateTime.now())
+      : DateTime.now();
   final duration = end.difference(createdAt);
   final label = _OrdersScreenState._formatDuration(duration);
   return isCompleted ? 'Waited $label' : 'Elapsed $label';
@@ -2601,19 +3225,83 @@ class _OrderRow extends StatefulWidget {
     required this.onTap,
     this.showDate = false,
     this.showCreator = false,
+    this.autoVoidAfterHours = PosSettings.defaultOrderAutoVoidAfterHours,
+    this.autoVoidWarningMinutes =
+        PosSettings.defaultOrderAutoVoidWarningMinutes,
+    this.isCompleting = false,
+    this.onComplete,
   });
 
   final Map<String, dynamic> order;
   final VoidCallback onTap;
   final bool showDate;
   final bool showCreator;
+  final int autoVoidAfterHours;
+  final int autoVoidWarningMinutes;
+  final bool isCompleting;
+  final VoidCallback? onComplete;
 
   @override
   State<_OrderRow> createState() => _OrderRowState();
 }
 
-class _OrderRowState extends State<_OrderRow> {
+class _OrderRowState extends State<_OrderRow>
+    with SingleTickerProviderStateMixin {
   bool _hovered = false;
+  late final AnimationController _pulseController;
+
+  bool get _shouldPulse {
+    final status = (widget.order['status'] ?? '').toString().toLowerCase();
+    return FirebaseService.isActiveOrderStatus(status) &&
+        OrderAutoVoidPolicy.isNearDeadline(
+          createdAt: _createdAtOf(widget.order),
+          afterHours: widget.autoVoidAfterHours,
+          warningMinutes: widget.autoVoidWarningMinutes,
+        );
+  }
+
+  bool get _expired {
+    final status = (widget.order['status'] ?? '').toString().toLowerCase();
+    return FirebaseService.isActiveOrderStatus(status) &&
+        OrderAutoVoidPolicy.isExpired(
+          createdAt: _createdAtOf(widget.order),
+          afterHours: widget.autoVoidAfterHours,
+        );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 850),
+    );
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(covariant _OrderRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncPulse();
+  }
+
+  void _syncPulse() {
+    if (_shouldPulse) {
+      if (!_pulseController.isAnimating) {
+        _pulseController.repeat(reverse: true);
+      }
+    } else {
+      _pulseController
+        ..stop()
+        ..value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -2634,104 +3322,160 @@ class _OrderRowState extends State<_OrderRow> {
         ? DateFormat('MMM d, yyyy · h:mm a').format(createdAt)
         : '${items.length} item${items.length != 1 ? 's' : ''}';
     final waitText = _staticWaitText(order);
-    final withWait = waitText == null ? baseSubtitle : '$baseSubtitle · $waitText';
+    final withWait =
+        waitText == null ? baseSubtitle : '$baseSubtitle · $waitText';
     final subtitle = showCreator && creator.isNotEmpty
         ? '$withWait · by $creator'
         : withWait;
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: _hovered ? style.color.withValues(alpha: 0.8) : scheme.outline),
-          boxShadow: _hovered
-              ? [BoxShadow(color: style.color.withValues(alpha: 0.28), blurRadius: 18, spreadRadius: 1)]
-              : const [],
-        ),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(12),
-          child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: style.background,
-                borderRadius: BorderRadius.circular(10),
+    return AnimatedBuilder(
+      animation: _pulseController,
+      builder: (context, _) {
+        final pulsing = _shouldPulse;
+        final pulse = pulsing ? _pulseController.value : 0.0;
+        return MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            decoration: BoxDecoration(
+              color: pulsing
+                  ? Color.lerp(
+                      scheme.surfaceContainerHighest,
+                      scheme.error,
+                      0.04 + pulse * 0.08,
+                    )
+                  : scheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: pulsing
+                    ? scheme.error.withValues(alpha: 0.45 + pulse * 0.55)
+                    : _hovered
+                        ? style.color.withValues(alpha: 0.8)
+                        : scheme.outline,
+                width: pulsing ? 1.5 : 1,
               ),
-              child: Icon(style.icon, color: style.color, size: 20),
+              boxShadow: pulsing
+                  ? [
+                      BoxShadow(
+                        color:
+                            scheme.error.withValues(alpha: 0.12 + pulse * 0.2),
+                        blurRadius: 8 + pulse * 8,
+                      ),
+                    ]
+                  : _hovered
+                      ? [
+                          BoxShadow(
+                            color: style.color.withValues(alpha: 0.28),
+                            blurRadius: 18,
+                            spreadRadius: 1,
+                          ),
+                        ]
+                      : const [],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    id.isEmpty
-                        ? 'Order'
-                        : 'Order #${id.substring(0, id.length > 6 ? 6 : id.length)}',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: style.background,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(style.icon, color: style.color, size: 20),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: scheme.onSurfaceVariant,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            id.isEmpty
+                                ? 'Order'
+                                : 'Order #${id.substring(0, id.length > 6 ? 6 : id.length)}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '₱${total.toStringAsFixed(2)}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: style.background,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            status.isEmpty ? 'Unknown' : status,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: style.color,
+                            ),
+                          ),
+                        ),
+                        if (widget.onComplete != null)
+                          IconButton(
+                            tooltip: 'Complete incomplete order',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: widget.isCompleting || _expired
+                                ? null
+                                : widget.onComplete,
+                            icon: widget.isCompleting
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.check_circle_outline,
+                                    color: AppTheme.sageSuccess,
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '₱${total.toStringAsFixed(2)}',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: style.background,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    status.isEmpty ? 'Unknown' : status,
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      color: style.color,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
-
 
 class _TableDetailsSheet extends StatefulWidget {
   const _TableDetailsSheet({
@@ -2768,7 +3512,10 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
   }
 
   Future<void> _load() async {
-    setState(() { _loading = true; _error = null; });
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
       final lock = widget.lock;
       final ids = <String>[];
@@ -2776,6 +3523,7 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
         final id = (v ?? '').toString().trim();
         if (id.isNotEmpty && !ids.contains(id)) ids.add(id);
       }
+
       addId(lock['currentOrderId']);
       addId(lock['activeOrderId']);
       final raw = lock['orderIds'];
@@ -2784,10 +3532,16 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
       }
       final orders = await ApiService.getOrdersByIds(ids);
       if (!mounted) return;
-      setState(() { _orders = orders; _loading = false; });
+      setState(() {
+        _orders = orders;
+        _loading = false;
+      });
     } catch (e) {
       if (!mounted) return;
-      setState(() { _error = e.toString(); _loading = false; });
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
     }
   }
 
@@ -2797,16 +3551,22 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
     required ValueChanged<Map<String, dynamic>> onShowOrder,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final activeIds = <String>{if (activeOrderId.isNotEmpty) activeOrderId, ...activeOrderIds};
+    final activeIds = <String>{
+      if (activeOrderId.isNotEmpty) activeOrderId,
+      ...activeOrderIds
+    };
     final pending = <Map<String, dynamic>>[];
     final completed = <Map<String, dynamic>>[];
     final other = <Map<String, dynamic>>[];
     for (final order in _orders) {
       final id = (order['id'] ?? '').toString();
       final status = (order['status'] ?? '').toString().trim().toLowerCase();
-      if (activeIds.contains(id) && FirebaseService.isActiveOrderStatus(status)) {
+      if (activeIds.contains(id) &&
+          FirebaseService.isActiveOrderStatus(status)) {
         pending.add(order);
-      } else if (status == 'completed' || status == 'served' || status == 'paid') {
+      } else if (status == 'completed' ||
+          status == 'served' ||
+          status == 'paid') {
         completed.add(order);
       } else {
         other.add(order);
@@ -2821,16 +3581,20 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
       if (db == null) return -1;
       return db.compareTo(da);
     }
+
     pending.sort(compareNewest);
     completed.sort(compareNewest);
     other.sort(compareNewest);
 
-    Widget sectionHeader(String title, int count, Color color, IconData icon) => Padding(
+    Widget sectionHeader(String title, int count, Color color, IconData icon) =>
+        Padding(
           padding: const EdgeInsets.only(top: 10, bottom: 6),
           child: Row(children: [
             Icon(icon, size: 16, color: color),
             const SizedBox(width: 6),
-            Text(title, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: color)),
+            Text(title,
+                style: TextStyle(
+                    fontSize: 13, fontWeight: FontWeight.w800, color: color)),
             const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -2838,25 +3602,33 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
                 color: color.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Text('$count', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: color)),
+              child: Text('$count',
+                  style: TextStyle(
+                      fontSize: 11, fontWeight: FontWeight.w800, color: color)),
             ),
           ]),
         );
 
     Widget orderCard(Map<String, dynamic> order, bool isPending) {
       final id = (order['id'] ?? '').toString();
-      final shortId = id.isEmpty ? 'Order' : 'Order #' + (id.length > 6 ? id.substring(0, 6) : id);
+      final shortId = id.isEmpty
+          ? 'Order'
+          : 'Order #' + (id.length > 6 ? id.substring(0, 6) : id);
       final orderStatus = (order['status'] ?? '').toString();
       final total = (order['totalAmount'] as num).toDouble();
-      final items = order['items'] is List ? (order['items'] as List) : const [];
+      final items =
+          order['items'] is List ? (order['items'] as List) : const [];
       final createdAt = _createdAtOf(order);
-      final createdText = createdAt == null ? '' : DateFormat('MMM d, yyyy \u00b7 h:mm a').format(createdAt);
+      final createdText = createdAt == null
+          ? ''
+          : DateFormat('MMM d, yyyy \u00b7 h:mm a').format(createdAt);
       final Color accent = isPending ? scheme.tertiary : AppTheme.sageSuccess;
       final cardBg = isPending
           ? scheme.tertiaryContainer.withValues(alpha: 0.35)
           : AppTheme.sageSuccess.withValues(alpha: 0.07);
       final statusLabel = isPending ? 'Pending' : 'Completed';
-      final statusIcon = isPending ? Icons.schedule_rounded : Icons.check_circle_rounded;
+      final statusIcon =
+          isPending ? Icons.schedule_rounded : Icons.check_circle_rounded;
       return InkWell(
         onTap: () => onShowOrder(order),
         borderRadius: BorderRadius.circular(12),
@@ -2867,21 +3639,29 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
             border: Border.all(color: accent.withValues(alpha: 0.45)),
             color: cardBg,
           ),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Icon(statusIcon, size: 18, color: accent),
               const SizedBox(width: 8),
-              Expanded(child: Text(shortId, style: const TextStyle(fontWeight: FontWeight.w800))),
+              Expanded(
+                  child: Text(shortId,
+                      style: const TextStyle(fontWeight: FontWeight.w800))),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.18),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: Text(statusLabel, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: accent)),
+                child: Text(statusLabel,
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        color: accent)),
               ),
               const SizedBox(width: 8),
-              Text('\u20b1${total.toStringAsFixed(2)}', style: TextStyle(fontWeight: FontWeight.w800, color: accent)),
+              Text('\u20b1${total.toStringAsFixed(2)}',
+                  style: TextStyle(fontWeight: FontWeight.w800, color: accent)),
             ]),
             const SizedBox(height: 4),
             Text(
@@ -2890,12 +3670,15 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
             ),
             const SizedBox(height: 6),
             Text(
-              items.map((item) {
-                if (item is! Map) return '';
-                final qty = FirebaseService.orderItemQuantity(item);
-                final name = (item['name'] ?? 'Item').toString();
-                return '$qty x $name';
-              }).where((s) => s.isNotEmpty).join(', '),
+              items
+                  .map((item) {
+                    if (item is! Map) return '';
+                    final qty = FirebaseService.orderItemQuantity(item);
+                    final name = (item['name'] ?? 'Item').toString();
+                    return '$qty x $name';
+                  })
+                  .where((s) => s.isNotEmpty)
+                  .join(', '),
               style: const TextStyle(fontSize: 12),
             ),
           ]),
@@ -2911,16 +3694,28 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
             child: Center(child: Text('No orders linked to this table yet.')),
           ),
         if (pending.isNotEmpty) ...[
-          sectionHeader('Pending orders', pending.length, scheme.tertiary, Icons.schedule_rounded),
-          for (final order in pending) Padding(padding: const EdgeInsets.only(bottom: 8), child: orderCard(order, true)),
+          sectionHeader('Pending orders', pending.length, scheme.tertiary,
+              Icons.schedule_rounded),
+          for (final order in pending)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: orderCard(order, true)),
         ],
         if (completed.isNotEmpty) ...[
-          sectionHeader('Completed orders', completed.length, AppTheme.sageSuccess, Icons.check_circle_rounded),
-          for (final order in completed) Padding(padding: const EdgeInsets.only(bottom: 8), child: orderCard(order, false)),
+          sectionHeader('Completed orders', completed.length,
+              AppTheme.sageSuccess, Icons.check_circle_rounded),
+          for (final order in completed)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: orderCard(order, false)),
         ],
         if (other.isNotEmpty) ...[
-          sectionHeader('Other orders', other.length, scheme.outline, Icons.receipt_long_outlined),
-          for (final order in other) Padding(padding: const EdgeInsets.only(bottom: 8), child: orderCard(order, false)),
+          sectionHeader('Other orders', other.length, scheme.outline,
+              Icons.receipt_long_outlined),
+          for (final order in other)
+            Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: orderCard(order, false)),
         ],
       ],
     );
@@ -2929,25 +3724,34 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
   @override
   Widget build(BuildContext context) {
     final status = FirebaseService.tableSessionStatus(widget.lock);
-    final activeOrderId = (widget.lock['activeOrderId'] ?? '').toString().trim();
+    final activeOrderId =
+        (widget.lock['activeOrderId'] ?? '').toString().trim();
     final activeOrderIds = (widget.lock['activeOrderIds'] as List? ?? const [])
         .map((e) => e.toString().trim())
         .where((e) => e.isNotEmpty)
         .toList();
-    final hasActiveOrder = activeOrderId.isNotEmpty || activeOrderIds.isNotEmpty;
+    final hasActiveOrder =
+        activeOrderId.isNotEmpty || activeOrderIds.isNotEmpty;
     final occupiedAt = _createdAtOf({'createdAt': widget.lock['occupiedAt']});
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.only(left: 16, right: 16, top: 8, bottom: MediaQuery.of(context).viewInsets.bottom + 16),
+        padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 8,
+            bottom: MediaQuery.of(context).viewInsets.bottom + 16),
         child: SizedBox(
           height: MediaQuery.of(context).size.height * 0.78,
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Expanded(child: Text(
+              Expanded(
+                  child: Text(
                 widget.mergedGroup.length > 1
                     ? 'Tables ${widget.mergedGroup.join('+')} (main: ${widget.tableNumber})'
                     : 'Table ${widget.tableNumber}',
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
               )),
               TextButton.icon(
                 onPressed: () async {
@@ -2958,25 +3762,42 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
               ),
               const SizedBox(width: 8),
               if (!hasActiveOrder && status != 'available')
-                FilledButton.icon(onPressed: widget.onClear, icon: const Icon(Icons.check_circle_outline), label: const Text('Clear table')),
+                FilledButton.icon(
+                    onPressed: widget.onClear,
+                    icon: const Icon(Icons.check_circle_outline),
+                    label: const Text('Clear table')),
               if (status == 'merged')
-                FilledButton.icon(onPressed: widget.onClear, icon: const Icon(Icons.link_off), label: const Text('Clear merged table')),
+                FilledButton.icon(
+                    onPressed: widget.onClear,
+                    icon: const Icon(Icons.link_off),
+                    label: const Text('Clear merged table')),
             ]),
             const SizedBox(height: 6),
-            Text('Status: ${status == 'merged' ? 'Merged' : status}${widget.mergedGroup.length > 1 ? ' (${widget.mergedGroup.join('+')})' : ''}'),
+            Text(
+                'Status: ${status == 'merged' ? 'Merged' : status}${widget.mergedGroup.length > 1 ? ' (${widget.mergedGroup.join('+')})' : ''}'),
             if (occupiedAt != null)
-              Text('Occupied since: ' + DateFormat('MMM d, yyyy · h:mm a').format(occupiedAt), style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              Text(
+                  'Occupied since: ' +
+                      DateFormat('MMM d, yyyy · h:mm a').format(occupiedAt),
+                  style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
             if (hasActiveOrder)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: Text('This table has active order(s). You can add another order, but complete/void all active orders before clearing.', style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
+                child: Text(
+                    'This table has active order(s). You can add another order, but complete/void all active orders before clearing.',
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                        fontSize: 12)),
               ),
             const SizedBox(height: 12),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _error != null
-                      ? Center(child: Text('Could not load orders: ' + (_error ?? '')))
+                      ? Center(
+                          child:
+                              Text('Could not load orders: ' + (_error ?? '')))
                       : _buildTableOrderGroups(
                           activeOrderId: activeOrderId,
                           activeOrderIds: activeOrderIds,
@@ -2989,4 +3810,3 @@ class _TableDetailsSheetState extends State<_TableDetailsSheet> {
     );
   }
 }
-

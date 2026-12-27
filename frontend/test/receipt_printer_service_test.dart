@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:smarteat/services/bluetooth_printer_service.dart';
+import 'package:smarteat/services/pos_settings_service.dart';
 import 'package:smarteat/services/receipt_printer_service.dart';
 
 void main() {
@@ -25,16 +27,18 @@ void main() {
       createdAt: DateTime(2026, 11, 16, 14, 5),
       eateryName: 'SmartEat Kitchen',
       address: '123 Main St',
+      customerName: 'Juan Dela Cruz',
     );
 
     final text = textOf(bytes);
 
     expect(bytes.sublist(0, 2), [0x1B, 0x40]);
     expect(bytes.sublist(bytes.length - 7),
-        [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]);
+        [0x1B, 0x64, 0x12, 0x1D, 0x56, 0x42, 0x00]);
     expect(text, contains('SMARTEAT KITCHEN'));
     expect(text, contains('123 Main St'));
     expect(text, contains('Order #A1B2C3D4'));
+    expect(text, contains('Customer: Juan Dela Cruz'));
     expect(text, contains('Chicken Rice'));
     expect(text, contains('2x PHP 50.00'));
     expect(text, contains('PHP 100.00'));
@@ -117,6 +121,30 @@ void main() {
     expect(textOf(bytes), isNot(contains('Cashier:')));
   });
 
+  test('formats receipts for the selected paper width and feeds after footer',
+      () {
+    final wideBytes = ReceiptPrinterService.buildOrderReceipt(
+      orderId: 'WIDTH-1',
+      items: const [],
+      totalAmount: 0,
+      paymentMethod: 'cash',
+      createdAt: DateTime(2026, 1, 2),
+    );
+    final narrowBytes = ReceiptPrinterService.buildOrderReceipt(
+      orderId: 'WIDTH-1',
+      items: const [],
+      totalAmount: 0,
+      paymentMethod: 'cash',
+      createdAt: DateTime(2026, 1, 2),
+      paperWidthMm: 58,
+    );
+
+    expect(textOf(wideBytes).split('\n'), contains('-' * 48));
+    expect(textOf(narrowBytes).split('\n'), contains('-' * 32));
+    expect(wideBytes.sublist(wideBytes.length - 7),
+        [0x1B, 0x64, 0x12, 0x1D, 0x56, 0x42, 0x00]);
+  });
+
   test('builds printable documents with sections and dividers', () {
     final bytes = ReceiptPrinterService.buildDocumentReceipt(
       title: 'Inventory Report',
@@ -135,11 +163,11 @@ void main() {
     );
 
     final text = textOf(bytes);
-    final dividerCount = text.split('\n').where((l) => l == '-' * 32).length;
+    final dividerCount = text.split('\n').where((l) => l == '-' * 48).length;
 
     expect(bytes.sublist(0, 2), [0x1B, 0x40]);
     expect(bytes.sublist(bytes.length - 7),
-        [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]);
+        [0x1B, 0x64, 0x0E, 0x1D, 0x56, 0x42, 0x00]);
     expect(text, contains('CAFE N'));
     expect(text, contains('123 Main St'));
     expect(text, contains('INVENTORY REPORT'));
@@ -152,8 +180,57 @@ void main() {
     expect(dividerCount, greaterThanOrEqualTo(2));
   });
 
-  test('builds a kitchen ticket with destination and items but no prices',
-      () {
+  test('report documents follow the configured thermal paper width', () {
+    final wideBytes = ReceiptPrinterService.buildDocumentReceipt(
+      title: 'Financial Report',
+      lines: const ['Revenue: PHP 100.00'],
+      paperWidthMm: 80,
+    );
+    final narrowBytes = ReceiptPrinterService.buildDocumentReceipt(
+      title: 'Financial Report',
+      lines: const ['Revenue: PHP 100.00'],
+      paperWidthMm: 58,
+    );
+
+    expect(textOf(wideBytes).split('\n'), contains('-' * 48));
+    expect(textOf(narrowBytes).split('\n'), contains('-' * 32));
+    expect(wideBytes.sublist(wideBytes.length - 7),
+        [0x1B, 0x64, 0x0E, 0x1D, 0x56, 0x42, 0x00]);
+    expect(narrowBytes.sublist(narrowBytes.length - 7),
+        [0x1B, 0x64, 0x0E, 0x1D, 0x56, 0x42, 0x00]);
+  });
+
+  test('selects the role-assigned USB printer for report printing', () {
+    const settings = PosSettings(
+      usbReceiptPrintingEnabled: true,
+      usbCounterPrinterName: 'Counter USB',
+      usbKitchenPrinterName: 'Kitchen USB',
+    );
+
+    expect(
+      ReceiptPrinterService.usbPrinterNameForRole(
+        settings,
+        PrinterRole.counter,
+      ),
+      'Counter USB',
+    );
+    expect(
+      ReceiptPrinterService.usbPrinterNameForRole(
+        settings,
+        PrinterRole.kitchen,
+      ),
+      'Kitchen USB',
+    );
+    expect(
+      ReceiptPrinterService.usbPrinterNameForRole(
+        settings.copyWith(usbReceiptPrintingEnabled: false),
+        PrinterRole.counter,
+      ),
+      isNull,
+    );
+  });
+
+  test('builds a kitchen ticket with destination and items but no prices', () {
     final bytes = ReceiptPrinterService.buildKitchenTicket(
       orderId: 'A1B2C3D4E5',
       items: [
@@ -175,12 +252,12 @@ void main() {
 
     expect(bytes.sublist(0, 2), [0x1B, 0x40]);
     expect(bytes.sublist(bytes.length - 7),
-        [0x1B, 0x64, 0x04, 0x1D, 0x56, 0x42, 0x00]);
+        [0x1B, 0x64, 0x0E, 0x1D, 0x56, 0x42, 0x00]);
     expect(text, contains('SMARTEAT KITCHEN'));
     expect(text, contains('KITCHEN TICKET'));
     expect(text, contains('Order #A1B2C3D4'));
     expect(text, contains('TABLE 5'));
-    expect(text, contains('2x Chicken Rice'));
+    expect(text, contains('[ ] 2x Chicken Rice'));
     expect(text, contains('* No onions'));
     expect(text, contains('NOTES:'));
     expect(text, contains('Extra sauce'));
@@ -213,5 +290,25 @@ void main() {
       createdAt: DateTime(2026, 11, 16, 9, 5),
     );
     expect(textOf(takeoutBytes), contains('TAKEOUT'));
+  });
+
+  test('skips created-order auto receipt printing when disabled', () async {
+    expect(
+      await ReceiptPrinterService.autoPrintCreatedOrderReceiptIfEnabled(
+        order: {'id': 'ORD-1'},
+        items: const [],
+        totalAmount: 100,
+        autoPrintEnabled: false,
+      ),
+      isNull,
+    );
+    expect(
+      await ReceiptPrinterService.autoPrintCreatedOrderReceiptIfEnabled(
+        order: const <String, dynamic>{},
+        items: const [],
+        totalAmount: 100,
+      ),
+      isNull,
+    );
   });
 }

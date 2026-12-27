@@ -5,14 +5,16 @@ class ReceiptPrinterTile extends StatelessWidget {
     Key? key,
     required this.printerName,
     required this.connected,
-    required this.onSetup,
+    this.onSetup,
     this.roleLabel,
+    this.connectionType = 'Bluetooth',
   }) : super(key: key);
 
   final String printerName;
   final bool connected;
-  final VoidCallback onSetup;
+  final VoidCallback? onSetup;
   final String? roleLabel;
+  final String connectionType;
 
   @override
   Widget build(BuildContext context) {
@@ -23,16 +25,20 @@ class ReceiptPrinterTile extends StatelessWidget {
         ? (hasPrinter ? '$roleLabel: $name' : roleLabel!)
         : (hasPrinter ? name : 'Receipt printer');
     final subtitle = connected
-        ? 'Connected via Bluetooth'
+        ? 'Connected via $connectionType'
         : hasPrinter
-            ? 'Saved but disconnected'
-            : 'No Bluetooth printer connected';
+            ? 'Unavailable via $connectionType'
+            : 'No $connectionType printer connected';
 
     return ListTile(
       dense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
       leading: Icon(
-        connected ? Icons.bluetooth_connected : Icons.bluetooth,
+        connectionType == 'USB'
+            ? Icons.usb_outlined
+            : connected
+                ? Icons.bluetooth_connected
+                : Icons.bluetooth,
         color: connected
             ? theme.colorScheme.primary
             : theme.colorScheme.onSurfaceVariant,
@@ -44,10 +50,12 @@ class ReceiptPrinterTile extends StatelessWidget {
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
       subtitle: Text(subtitle),
-      trailing: TextButton(
-        onPressed: onSetup,
-        child: Text(hasPrinter ? 'Change' : 'Connect'),
-      ),
+      trailing: onSetup == null
+          ? null
+          : TextButton(
+              onPressed: onSetup,
+              child: Text(hasPrinter ? 'Change' : 'Connect'),
+            ),
     );
   }
 }

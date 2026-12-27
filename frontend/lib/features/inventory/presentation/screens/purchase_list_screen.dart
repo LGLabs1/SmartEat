@@ -9,6 +9,7 @@ import '../../../../../widgets/dashboard/empty_state.dart';
 import '../../../../../widgets/dashboard/kpi_card.dart';
 import '../../../../../widgets/dashboard/section_card.dart';
 import '../../../../../widgets/responsive_search_field.dart';
+import '../../../../../widgets/report_printer_picker.dart';
 import '../../../../../widgets/sage_header_button.dart';
 import '../../../../../widgets/smart_eat_header.dart';
 import '../../data/models/purchase_list_item.dart';
@@ -102,6 +103,9 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
       return;
     }
 
+    final role = await ReportPrinterPicker.choose(context);
+    if (!mounted || role == null) return;
+
     final total = list.fold<double>(0.0, (sum, e) => sum + e.lineCost);
     final lines = <String>[
       'Generated: ${DateFormat('MMM d, yyyy h:mm a').format(DateTime.now())}',
@@ -123,6 +127,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
       subtitle: 'SmartEat inventory purchasing',
       lines: lines,
       footer: 'SmartEat Purchase List',
+      role: role,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -209,7 +214,7 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
             const SageHeaderButton(),
             IconButton(
               icon: const Icon(Icons.print_outlined),
-              tooltip: 'Print via Bluetooth',
+              tooltip: 'Print via thermal printer',
               onPressed: _printList,
             ),
             IconButton(
@@ -565,10 +570,14 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
     ];
     String normCat(String c) {
       final v = c.trim().toLowerCase();
-      if (v == 'vegetables' || v == 'fruits' || v == 'produce' || v == 'vegetables & fruits') return 'vegetables & fruits';
+      if (v == 'vegetables' ||
+          v == 'fruits' ||
+          v == 'produce' ||
+          v == 'vegetables & fruits') return 'vegetables & fruits';
       if (v == 'aromatic' || v == 'aromatics') return 'aromatics';
       return v;
     }
+
     String displayCat(String c) {
       switch (normCat(c)) {
         case 'vegetables & fruits':
@@ -582,9 +591,14 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
         default:
           final t = c.trim();
           if (t.isEmpty) return 'Other';
-          return t.split(' ').where((p) => p.isNotEmpty).map((p) => '${p[0].toUpperCase()}${p.substring(1)}').join(' ');
+          return t
+              .split(' ')
+              .where((p) => p.isNotEmpty)
+              .map((p) => '${p[0].toUpperCase()}${p.substring(1)}')
+              .join(' ');
       }
     }
+
     final present = <String>{};
     for (final e in all) {
       final c = e.category.trim();
@@ -602,7 +616,8 @@ class _PurchaseListScreenState extends State<PurchaseListScreen> {
         categories.contains(_allItemsCategory) ? _allItemsCategory : 'All';
 
     final filtered = all.where((e) {
-      final matchesCategory = selectedCat == 'All' || normCat(e.category) == normCat(selectedCat);
+      final matchesCategory =
+          selectedCat == 'All' || normCat(e.category) == normCat(selectedCat);
       final matchesQuery = query.isEmpty ||
           e.name.toLowerCase().contains(query) ||
           e.category.toLowerCase().contains(query) ||

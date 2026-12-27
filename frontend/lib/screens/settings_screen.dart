@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import '../config/app_version.dart';
+import '../services/api_service.dart';
 import '../services/attendance_settings_service.dart';
 import '../services/bluetooth_printer_service.dart';
 import '../services/auth_provider.dart';
@@ -39,6 +40,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _kitchenPrintingEnabled = false;
   bool _autoPrintKitchenTicketEnabled = true;
   String _receiptFooter = 'Powered by SmartEat';
+  int _receiptPaperWidthMm = PosSettings.defaultReceiptPaperWidthMm;
   bool _tableSelectionEnabled = false;
   int _tableCount = 0;
   final TextEditingController _tableCountController = TextEditingController();
@@ -48,6 +50,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _gcashQrBase64 = '';
   bool _gcashBusy = false;
   String _defaultPosView = PosSettings.defaultGridView;
+  bool _usbReceiptPrintingEnabled =
+      PosSettings.defaultUsbReceiptPrintingEnabled;
+  String _usbPrinterApiBaseUrl = PosSettings.defaultUsbPrinterApiBaseUrl;
+  String _usbCounterPrinterName = PosSettings.defaultUsbCounterPrinterName;
+  String _usbKitchenPrinterName = PosSettings.defaultUsbKitchenPrinterName;
+  int _orderAutoVoidAfterHours = PosSettings.defaultOrderAutoVoidAfterHours;
+  int _orderAutoVoidWarningMinutes =
+      PosSettings.defaultOrderAutoVoidWarningMinutes;
+  List<String> _availableUsbPrinterNames = const <String>[];
+  final TextEditingController _usbPrinterApiBaseUrlController =
+      TextEditingController(text: PosSettings.defaultUsbPrinterApiBaseUrl);
+  bool _usbPrinterTesting = false;
+  String? _usbPrinterStatusMessage;
   final Map<PrinterRole, BluetoothPrinterDevice?> _savedPrinters = {
     PrinterRole.counter: null,
     PrinterRole.kitchen: null,
@@ -92,6 +107,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _authProvider?.removeListener(_onAuthChanged);
     _tableCountController.dispose();
+    _usbPrinterApiBaseUrlController.dispose();
     super.dispose();
   }
 
@@ -324,6 +340,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _kitchenPrintingEnabled = settings.kitchenPrintingEnabled;
         _autoPrintKitchenTicketEnabled = settings.autoPrintKitchenTicketEnabled;
         _receiptFooter = settings.receiptFooter;
+        _receiptPaperWidthMm = settings.receiptPaperWidthMm;
         _tableSelectionEnabled = settings.tableSelectionEnabled;
         _tableCount = settings.tableCount;
         _gcashEnabled = settings.gcashEnabled;
@@ -333,6 +350,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _defaultPosView = PosSettings.normalizeDefaultPosView(
           settings.defaultPosView,
         );
+        _usbReceiptPrintingEnabled = settings.usbReceiptPrintingEnabled;
+        _usbPrinterApiBaseUrl = PosSettings.normalizeUsbPrinterApiBaseUrl(
+          settings.usbPrinterApiBaseUrl,
+        );
+        _usbPrinterApiBaseUrlController.text = _usbPrinterApiBaseUrl;
+        _usbCounterPrinterName = settings.usbCounterPrinterName;
+        _usbKitchenPrinterName = settings.usbKitchenPrinterName;
+        _orderAutoVoidAfterHours = settings.orderAutoVoidAfterHours;
+        _orderAutoVoidWarningMinutes = settings.orderAutoVoidWarningMinutes;
         _tableCountController.text = '$_displayTableCount';
       });
     } catch (_) {
@@ -361,6 +387,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     bool? kitchenPrintingEnabled,
     bool? autoPrintKitchenTicketEnabled,
     String? receiptFooter,
+    int? receiptPaperWidthMm,
     bool? tableSelectionEnabled,
     int? tableCount,
     bool? gcashEnabled,
@@ -368,12 +395,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     String? gcashAccountNumber,
     String? gcashQrBase64,
     String? defaultPosView,
+    bool? usbReceiptPrintingEnabled,
+    String? usbPrinterApiBaseUrl,
+    String? usbCounterPrinterName,
+    String? usbKitchenPrinterName,
+    int? orderAutoVoidAfterHours,
+    int? orderAutoVoidWarningMinutes,
   }) async {
     final previousEnabled = _receiptPrintingEnabled;
     final previousAutoPrint = _autoPrintReceiptEnabled;
     final previousKitchenEnabled = _kitchenPrintingEnabled;
     final previousAutoKitchen = _autoPrintKitchenTicketEnabled;
     final previousFooter = _receiptFooter;
+    final previousPaperWidth = _receiptPaperWidthMm;
     final previousTableSelection = _tableSelectionEnabled;
     final previousTableCount = _tableCount;
     final previousGcashEnabled = _gcashEnabled;
@@ -381,6 +415,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final previousGcashNumber = _gcashAccountNumber;
     final previousGcashQr = _gcashQrBase64;
     final previousDefaultPosView = _defaultPosView;
+    final previousUsbEnabled = _usbReceiptPrintingEnabled;
+    final previousUsbBaseUrl = _usbPrinterApiBaseUrl;
+    final previousUsbCounterPrinterName = _usbCounterPrinterName;
+    final previousUsbKitchenPrinterName = _usbKitchenPrinterName;
+    final previousOrderAutoVoidAfterHours = _orderAutoVoidAfterHours;
+    final previousOrderAutoVoidWarningMinutes = _orderAutoVoidWarningMinutes;
     setState(() {
       if (receiptPrintingEnabled != null) {
         _receiptPrintingEnabled = receiptPrintingEnabled;
@@ -397,6 +437,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (receiptFooter != null) {
         _receiptFooter = receiptFooter.trim();
       }
+      if (receiptPaperWidthMm != null) {
+        _receiptPaperWidthMm =
+            PosSettings.normalizeReceiptPaperWidthMm(receiptPaperWidthMm);
+      }
       if (tableSelectionEnabled != null) {
         _tableSelectionEnabled = tableSelectionEnabled;
       }
@@ -412,6 +456,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (defaultPosView != null) {
         _defaultPosView = PosSettings.normalizeDefaultPosView(defaultPosView);
       }
+      if (usbReceiptPrintingEnabled != null) {
+        _usbReceiptPrintingEnabled = usbReceiptPrintingEnabled;
+      }
+      if (usbPrinterApiBaseUrl != null) {
+        _usbPrinterApiBaseUrl = PosSettings.normalizeUsbPrinterApiBaseUrl(
+          usbPrinterApiBaseUrl,
+        );
+        _usbPrinterApiBaseUrlController.text = _usbPrinterApiBaseUrl;
+      }
+      if (usbCounterPrinterName != null) {
+        _usbCounterPrinterName = PosSettings.normalizeUsbPrinterName(
+          usbCounterPrinterName,
+          PosSettings.defaultUsbCounterPrinterName,
+        );
+      }
+      if (usbKitchenPrinterName != null) {
+        _usbKitchenPrinterName = PosSettings.normalizeUsbPrinterName(
+          usbKitchenPrinterName,
+          PosSettings.defaultUsbKitchenPrinterName,
+        );
+      }
+      if (orderAutoVoidAfterHours != null) {
+        _orderAutoVoidAfterHours = PosSettings.normalizeOrderAutoVoidAfterHours(
+          orderAutoVoidAfterHours,
+        );
+      }
+      if (orderAutoVoidWarningMinutes != null) {
+        _orderAutoVoidWarningMinutes =
+            PosSettings.normalizeOrderAutoVoidWarningMinutes(
+          orderAutoVoidWarningMinutes,
+        );
+      }
       if (!_tableSelectionEnabled) {
         _tableCount = 0;
       }
@@ -424,6 +500,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         kitchenPrintingEnabled: _kitchenPrintingEnabled,
         autoPrintKitchenTicketEnabled: _autoPrintKitchenTicketEnabled,
         receiptFooter: _receiptFooter,
+        receiptPaperWidthMm: _receiptPaperWidthMm,
         tableSelectionEnabled: _tableSelectionEnabled,
         tableCount: _tableCount,
         gcashEnabled: _gcashEnabled,
@@ -431,6 +508,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         gcashAccountNumber: _gcashAccountNumber,
         gcashQrBase64: _gcashQrBase64,
         defaultPosView: _defaultPosView,
+        usbReceiptPrintingEnabled: _usbReceiptPrintingEnabled,
+        usbPrinterApiBaseUrl: _usbPrinterApiBaseUrl,
+        usbCounterPrinterName: _usbCounterPrinterName,
+        usbKitchenPrinterName: _usbKitchenPrinterName,
+        orderAutoVoidAfterHours: _orderAutoVoidAfterHours,
+        orderAutoVoidWarningMinutes: _orderAutoVoidWarningMinutes,
       ));
     } catch (_) {
       if (!mounted) return;
@@ -440,6 +523,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _kitchenPrintingEnabled = previousKitchenEnabled;
         _autoPrintKitchenTicketEnabled = previousAutoKitchen;
         _receiptFooter = previousFooter;
+        _receiptPaperWidthMm = previousPaperWidth;
         _tableSelectionEnabled = previousTableSelection;
         _tableCount = previousTableCount;
         _gcashEnabled = previousGcashEnabled;
@@ -447,6 +531,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _gcashAccountNumber = previousGcashNumber;
         _gcashQrBase64 = previousGcashQr;
         _defaultPosView = previousDefaultPosView;
+        _usbReceiptPrintingEnabled = previousUsbEnabled;
+        _usbPrinterApiBaseUrl = previousUsbBaseUrl;
+        _usbCounterPrinterName = previousUsbCounterPrinterName;
+        _usbKitchenPrinterName = previousUsbKitchenPrinterName;
+        _orderAutoVoidAfterHours = previousOrderAutoVoidAfterHours;
+        _orderAutoVoidWarningMinutes = previousOrderAutoVoidWarningMinutes;
+        _usbPrinterApiBaseUrlController.text = previousUsbBaseUrl;
         _syncTableCountController();
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -615,9 +706,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _openPrinterPicker(PrinterRole role) async {
-    final otherRole = role == PrinterRole.counter
-        ? PrinterRole.kitchen
-        : PrinterRole.counter;
+    final otherRole =
+        role == PrinterRole.counter ? PrinterRole.kitchen : PrinterRole.counter;
     final selected = await showBluetoothPrinterSheet(
       context,
       role: role,
@@ -997,6 +1087,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       const SizedBox(height: 12),
       _buildReceiptPrintingCard(),
       const SizedBox(height: 12),
+      _buildOrderAutoVoidCard(),
+      const SizedBox(height: 12),
       _buildKitchenPrintingCard(),
       const SizedBox(height: 12),
       _buildGcashPaymentCard(),
@@ -1028,7 +1120,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 4),
                 Text(
                   'Staff can still switch views in POS',
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  style:
+                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 10),
                 SegmentedButton<String>(
@@ -1149,7 +1242,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             title: const Text('Enable Receipt Printing'),
             subtitle: const Text(
-                'Allows staff to connect printers from the POS cart and shows the Print receipt switch'),
+                'Controls whether customer receipts can print from the POS'),
             value: _receiptPrintingEnabled,
             onChanged: (value) =>
                 _updateReceiptSettings(receiptPrintingEnabled: value),
@@ -1157,9 +1250,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Divider(height: 1),
           SwitchListTile(
-            title: const Text('Auto-print completed orders'),
+            title: const Text('Auto-print customer receipts'),
             subtitle: const Text(
-                'Print automatically when a connected printer is available'),
+                'Print receipts automatically when orders are created or completed'),
             value: _autoPrintReceiptEnabled,
             onChanged: (value) =>
                 _updateReceiptSettings(autoPrintReceiptEnabled: value),
@@ -1173,9 +1266,218 @@ class _SettingsScreenState extends State<SettingsScreen> {
             trailing: const Icon(Icons.edit_outlined),
             onTap: _editReceiptFooter,
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: DropdownButtonFormField<int>(
+              initialValue: _receiptPaperWidthMm,
+              decoration: const InputDecoration(
+                labelText: 'Printer paper width',
+                helperText:
+                    'Choose the width of the roll loaded in the printer.',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: PosSettings.supportedReceiptPaperWidthsMm
+                  .map(
+                    (width) => DropdownMenuItem<int>(
+                      value: width,
+                      child: Text('$width mm'),
+                    ),
+                  )
+                  .toList(),
+              onChanged: _isAdmin
+                  ? (width) {
+                      if (width != null) {
+                        _updateReceiptSettings(receiptPaperWidthMm: width);
+                      }
+                    }
+                  : null,
+            ),
+          ),
+          const Divider(height: 1),
+          SwitchListTile(
+            title: const Text('Enable USB printer backend'),
+            subtitle: const Text(
+                'Use the laptop-connected USB printers for counter receipts and kitchen tickets'),
+            value: _usbReceiptPrintingEnabled,
+            onChanged: (value) =>
+                _updateReceiptSettings(usbReceiptPrintingEnabled: value),
+            secondary: const Icon(Icons.usb_outlined),
+          ),
+          const SizedBox(height: 10),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: _usbPrinterApiBaseUrlController,
+                  enabled: _isAdmin && _usbReceiptPrintingEnabled,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'Backend printer URL',
+                    hintText: 'http://192.168.1.28:3000/api',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onSubmitted: (value) {
+                    if (_isAdmin && value.trim().isNotEmpty) {
+                      _updateReceiptSettings(usbPrinterApiBaseUrl: value);
+                    }
+                  },
+                ),
+                const SizedBox(height: 10),
+                _buildUsbPrinterDropdown(
+                  label: 'Counter printer',
+                  value: _usbCounterPrinterName,
+                  onChanged: (value) {
+                    if (value != null) {
+                      _setUsbPrinterAssignment(
+                        PrinterRole.counter,
+                        value,
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: 10),
+                _buildUsbPrinterDropdown(
+                  label: 'Kitchen printer',
+                  value: _usbKitchenPrinterName,
+                  onChanged: (value) {
+                    if (value != null) {
+                      _setUsbPrinterAssignment(
+                        PrinterRole.kitchen,
+                        value,
+                      );
+                    }
+                  },
+                ),
+                if (_availableUsbPrinterNames.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      'Check the USB printers to load the available printer names.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (_isAdmin)
+                      TextButton.icon(
+                        onPressed: () => _updateReceiptSettings(
+                          usbPrinterApiBaseUrl:
+                              _usbPrinterApiBaseUrlController.text,
+                        ),
+                        icon: const Icon(Icons.save_outlined),
+                        label: const Text('Save URL'),
+                      ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: _usbPrinterTesting ? null : _testUsbPrinter,
+                      icon: const Icon(Icons.check_circle_outline),
+                      label: Text(_usbPrinterTesting
+                          ? 'Checking...'
+                          : 'Check USB printers'),
+                    ),
+                  ],
+                ),
+                if (_usbPrinterStatusMessage != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      _usbPrinterStatusMessage!,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Widget _buildUsbPrinterDropdown({
+    required String label,
+    required String value,
+    required ValueChanged<String?> onChanged,
+  }) {
+    final names = <String>{
+      ..._availableUsbPrinterNames,
+      value.trim(),
+    }.where((name) => name.isNotEmpty).toList();
+    return DropdownButtonFormField<String>(
+      initialValue: names.contains(value) ? value : null,
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+        isDense: true,
+      ),
+      items: names
+          .map(
+            (name) => DropdownMenuItem<String>(
+              value: name,
+              child: Text(name, overflow: TextOverflow.ellipsis),
+            ),
+          )
+          .toList(),
+      onChanged: _isAdmin && _usbReceiptPrintingEnabled ? onChanged : null,
+    );
+  }
+
+  Future<void> _testUsbPrinter() async {
+    setState(() {
+      _usbPrinterTesting = true;
+      _usbPrinterStatusMessage = null;
+    });
+    final status = await ApiService.getPrinterStatus(
+      baseUrl: _usbPrinterApiBaseUrlController.text.trim().isEmpty
+          ? _usbPrinterApiBaseUrl
+          : _usbPrinterApiBaseUrlController.text,
+    );
+    if (!mounted) return;
+    final printers = (status['printers'] as List?)
+            ?.whereType<Map>()
+            .map((entry) => (entry['printer'] ?? '').toString().trim())
+            .where((name) => name.isNotEmpty)
+            .toSet()
+            .toList() ??
+        const <String>[];
+    final printer = (status['printer'] ?? '').toString().trim();
+    final names =
+        (printers.isEmpty && printer.isNotEmpty ? <String>[printer] : printers)
+            .toList();
+    names.sort();
+    final message = status['available'] == true
+        ? names.isEmpty
+            ? 'USB printer backend is ready.'
+            : 'USB printer${names.length == 1 ? '' : 's'} ready: ${names.join(', ')}.'
+        : (status['reason'] ?? 'USB printers are unavailable.').toString();
+    setState(() {
+      _usbPrinterTesting = false;
+      _availableUsbPrinterNames = names;
+      _usbPrinterStatusMessage = message;
+    });
+  }
+
+  void _setUsbPrinterAssignment(PrinterRole role, String name) {
+    final otherName = role == PrinterRole.counter
+        ? _usbKitchenPrinterName
+        : _usbCounterPrinterName;
+    if (name.toLowerCase() == otherName.trim().toLowerCase()) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Choose a different USB printer for each role.'),
+        ),
+      );
+      return;
+    }
+    if (role == PrinterRole.counter) {
+      _updateReceiptSettings(usbCounterPrinterName: name);
+    } else {
+      _updateReceiptSettings(usbKitchenPrinterName: name);
+    }
   }
 
   Widget _buildKitchenPrintingCard() {
@@ -1202,11 +1504,132 @@ class _SettingsScreenState extends State<SettingsScreen> {
           SwitchListTile(
             title: const Text('Auto-print kitchen tickets'),
             subtitle: const Text(
-                'Print a kitchen ticket as soon as an order is created'),
+                'Print kitchen tickets automatically when new orders are created'),
             value: _autoPrintKitchenTicketEnabled,
             onChanged: (value) =>
                 _updateReceiptSettings(autoPrintKitchenTicketEnabled: value),
             secondary: const Icon(Icons.kitchen_outlined),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderAutoVoidCard() {
+    const autoVoidHourOptions = <int>[
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      12,
+      18,
+      24,
+      36,
+      48,
+      72,
+      168,
+    ];
+    const warningMinuteOptions = <int>[
+      5,
+      10,
+      15,
+      30,
+      60,
+      120,
+      240,
+      480,
+      720,
+      1440,
+    ];
+    final hours = <int>{...autoVoidHourOptions, _orderAutoVoidAfterHours}
+        .toList()
+      ..sort();
+    final maxWarningMinutes = _orderAutoVoidAfterHours * 60;
+    final warningMinutes = <int>{
+      ...warningMinuteOptions.where((value) => value <= maxWarningMinutes),
+      _orderAutoVoidWarningMinutes,
+    }.toList()
+      ..sort();
+
+    return _settingsCard(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _cardHeader(
+            Icons.timer_off_outlined,
+            'Automatic order voiding',
+            subtitle: 'Prevent old active orders from remaining incomplete',
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: DropdownButtonFormField<int>(
+              initialValue: _orderAutoVoidAfterHours,
+              decoration: const InputDecoration(
+                labelText: 'Void active orders after',
+                helperText: 'Measured from when the order was created.',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: hours
+                  .map(
+                    (value) => DropdownMenuItem<int>(
+                      value: value,
+                      child: Text('$value ${value == 1 ? 'hour' : 'hours'}'),
+                    ),
+                  )
+                  .toList(),
+              onChanged: _isAdmin
+                  ? (value) {
+                      if (value != null) {
+                        final maxWarningMinutes = value * 60;
+                        _updateReceiptSettings(
+                          orderAutoVoidAfterHours: value,
+                          orderAutoVoidWarningMinutes:
+                              _orderAutoVoidWarningMinutes > maxWarningMinutes
+                                  ? maxWarningMinutes
+                                  : _orderAutoVoidWarningMinutes,
+                        );
+                      }
+                    }
+                  : null,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: DropdownButtonFormField<int>(
+              initialValue: _orderAutoVoidWarningMinutes,
+              decoration: const InputDecoration(
+                labelText: 'Warn before auto-void',
+                helperText:
+                    'Pulse the order row and show a countdown during this period.',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              items: warningMinutes
+                  .map(
+                    (value) => DropdownMenuItem<int>(
+                      value: value,
+                      child: Text(
+                        value < 60
+                            ? '$value minutes'
+                            : '${value ~/ 60} ${value == 60 ? 'hour' : 'hours'}',
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: _isAdmin
+                  ? (value) {
+                      if (value != null) {
+                        _updateReceiptSettings(
+                          orderAutoVoidWarningMinutes: value,
+                        );
+                      }
+                    }
+                  : null,
+            ),
           ),
         ],
       ),
@@ -1263,8 +1686,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     children: [
                       TextButton(
                         onPressed: _pickGcashQr,
-                        child: Text(
-                            _gcashQrBase64.isEmpty ? 'Upload' : 'Replace'),
+                        child:
+                            Text(_gcashQrBase64.isEmpty ? 'Upload' : 'Replace'),
                       ),
                       if (_gcashQrBase64.isNotEmpty)
                         TextButton(
@@ -1295,8 +1718,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: 140,
                           height: 140,
                           fit: BoxFit.contain,
-                          errorBuilder: (_, __, ___) =>
-                              const SizedBox.shrink(),
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                         ),
                       ),
                     );
@@ -1338,17 +1760,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _cardHeader(
             Icons.bluetooth,
             'Bluetooth printers',
-            subtitle: 'Pair a counter printer and a kitchen printer',
+            subtitle:
+                'Optional Bluetooth printers when a USB role is not assigned',
           ),
           const Divider(height: 1),
           _buildPrinterSetupSection(
             PrinterRole.counter,
-            description: 'Customer receipts, reports, and purchase lists',
+            description:
+                'Bluetooth fallback for receipts when USB printing is disabled',
           ),
           const Divider(height: 1),
           _buildPrinterSetupSection(
             PrinterRole.kitchen,
-            description: 'Order tickets printed when an order is created',
+            description:
+                'Bluetooth fallback when no USB kitchen printer is assigned',
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -1359,7 +1784,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Pair both printers in Android Bluetooth settings, then connect each role on this device.',
+                    'Pair any Bluetooth fallback printer in Android settings, then connect it to its role here.',
                     style: TextStyle(
                       fontSize: 12,
                       color: scheme.onSurface.withValues(alpha: 0.6),

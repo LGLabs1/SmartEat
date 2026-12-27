@@ -15,6 +15,13 @@ void main() {
     expect(settings.gcashQrBase64, '');
     expect(settings.defaultPosView, 'grid');
     expect(settings.isDefaultListView, isFalse);
+    expect(settings.usbReceiptPrintingEnabled, isTrue);
+    expect(settings.usbPrinterApiBaseUrl, isNotEmpty);
+    expect(settings.usbCounterPrinterName, 'RP30A_1');
+    expect(settings.usbKitchenPrinterName, 'RP30A_2');
+    expect(settings.receiptPaperWidthMm, 80);
+    expect(settings.orderAutoVoidAfterHours, 24);
+    expect(settings.orderAutoVoidWarningMinutes, 60);
   });
 
   test('fromMap treats a missing or blank footer as the default', () {
@@ -37,6 +44,13 @@ void main() {
       'gcashAccountNumber': ' 09170000000 ',
       'gcashQrBase64': '  abc123  ',
       'defaultPosView': ' LIST ',
+      'usbReceiptPrintingEnabled': false,
+      'usbPrinterApiBaseUrl': '  http://192.168.1.28:3000/api  ',
+      'usbCounterPrinterName': '  Counter USB  ',
+      'usbKitchenPrinterName': ' Kitchen USB ',
+      'receiptPaperWidthMm': 58,
+      'orderAutoVoidAfterHours': 12,
+      'orderAutoVoidWarningMinutes': 30,
     });
 
     expect(settings.receiptPrintingEnabled, isTrue);
@@ -50,7 +64,15 @@ void main() {
     expect(settings.gcashQrBase64, 'abc123');
     expect(settings.defaultPosView, 'list');
     expect(settings.isDefaultListView, isTrue);
-    expect(PosSettings.fromMap({'defaultPosView': 'unknown'}).defaultPosView, 'grid');
+    expect(settings.usbReceiptPrintingEnabled, isFalse);
+    expect(settings.usbPrinterApiBaseUrl, 'http://192.168.1.28:3000/api');
+    expect(settings.usbCounterPrinterName, 'Counter USB');
+    expect(settings.usbKitchenPrinterName, 'Kitchen USB');
+    expect(settings.receiptPaperWidthMm, 58);
+    expect(settings.orderAutoVoidAfterHours, 12);
+    expect(settings.orderAutoVoidWarningMinutes, 30);
+    expect(PosSettings.fromMap({'defaultPosView': 'unknown'}).defaultPosView,
+        'grid');
   });
 
   test('copyWith updates only the supplied fields', () {
@@ -61,6 +83,11 @@ void main() {
       gcashEnabled: true,
       gcashAccountName: 'Juan',
       defaultPosView: 'list',
+      usbCounterPrinterName: 'Counter USB',
+      usbKitchenPrinterName: 'Kitchen USB',
+      receiptPaperWidthMm: 58,
+      orderAutoVoidAfterHours: 8,
+      orderAutoVoidWarningMinutes: 15,
     );
 
     expect(updated.receiptPrintingEnabled, isTrue);
@@ -72,6 +99,36 @@ void main() {
     expect(updated.gcashAccountName, 'Juan');
     expect(updated.gcashAccountNumber, '');
     expect(updated.defaultPosView, 'list');
+    expect(updated.usbCounterPrinterName, 'Counter USB');
+    expect(updated.usbKitchenPrinterName, 'Kitchen USB');
+    expect(updated.receiptPaperWidthMm, 58);
+    expect(updated.orderAutoVoidAfterHours, 8);
+    expect(updated.orderAutoVoidWarningMinutes, 15);
     expect(updated.copyWith(defaultPosView: 'grid').defaultPosView, 'grid');
+    expect(
+      updated.copyWith(orderAutoVoidAfterHours: 1).orderAutoVoidWarningMinutes,
+      15,
+    );
+  });
+
+  test('unsupported paper widths fall back to 80 mm', () {
+    expect(
+      PosSettings.fromMap({'receiptPaperWidthMm': 18}).receiptPaperWidthMm,
+      80,
+    );
+    expect(
+      const PosSettings().copyWith(receiptPaperWidthMm: 18).receiptPaperWidthMm,
+      80,
+    );
+  });
+
+  test('normalizes invalid auto-void settings safely', () {
+    final settings = PosSettings.fromMap({
+      'orderAutoVoidAfterHours': 0,
+      'orderAutoVoidWarningMinutes': 20000,
+    });
+
+    expect(settings.orderAutoVoidAfterHours, 1);
+    expect(settings.orderAutoVoidWarningMinutes, 60);
   });
 }

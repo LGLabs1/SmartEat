@@ -6,18 +6,21 @@ class PrinterAvailabilityResult {
     required this.message,
     this.printerName = '',
     this.role = PrinterRole.counter,
+    this.isUsb = false,
   });
 
   final bool available;
   final String message;
   final String printerName;
   final PrinterRole role;
+  final bool isUsb;
 
   Map<String, dynamic> toMap() => <String, dynamic>{
         'available': available,
         'message': message,
         'printerName': printerName,
         'role': role.name,
+        'isUsb': isUsb,
       };
 }
 

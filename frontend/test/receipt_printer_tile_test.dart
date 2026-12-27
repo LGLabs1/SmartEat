@@ -40,6 +40,27 @@ void main() {
     expect(find.text('Connect'), findsOneWidget);
   });
 
+  testWidgets('shows a USB printer as its own role without Bluetooth setup',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ReceiptPrinterTile(
+            roleLabel: 'Kitchen printer',
+            printerName: 'RP30A_2',
+            connected: true,
+            connectionType: 'USB',
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Kitchen printer: RP30A_2'), findsOneWidget);
+    expect(find.text('Connected via USB'), findsOneWidget);
+    expect(find.text('Connect'), findsNothing);
+    expect(find.text('Change'), findsNothing);
+  });
+
   testWidgets('fires the setup callback', (tester) async {
     var tapped = false;
     await tester.pumpWidget(

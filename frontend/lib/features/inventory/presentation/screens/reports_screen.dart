@@ -6,6 +6,7 @@ import '../../../../../services/api_service.dart';
 import '../../../../../services/receipt_printer_service.dart';
 import '../../../../../services/report_pdf_service.dart';
 import '../../../../../theme.dart';
+import '../../../../../widgets/report_printer_picker.dart';
 import '../../../../../features/finance/data/report_period.dart';
 import '../../../../../widgets/period/period_navigator.dart';
 import '../../../../../widgets/skeleton_loaders.dart';
@@ -200,12 +201,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _printReport() async {
+    final role = await ReportPrinterPicker.choose(context);
+    if (!mounted || role == null) return;
+
     final sections = _buildReportSections();
     final result = await ReceiptPrinterService.printDocument(
       title: 'Inventory Report',
       subtitle: _selection.label(),
       lines: _printerLines(sections),
       footer: 'SmartEat Inventory Reports',
+      role: role,
     );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -866,10 +871,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 Row(children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      key: const Key('inventory-bluetooth-print-button'),
+                      key: const Key('inventory-thermal-print-button'),
                       onPressed: _printReport,
                       icon: const Icon(Icons.print_outlined),
-                      label: const Text('Print PDF via Bluetooth printer'),
+                      label: const Text('Print via thermal printer'),
                     ),
                   ),
                   const SizedBox(width: 12),
